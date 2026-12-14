@@ -1,7 +1,4 @@
 // Money helpers. All amounts are integer paise.
-export const toPaise = (rupees: number) => Math.round(rupees * 100);
-export const toRupees = (paise: number) => paise / 100;
-
 const fmt = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 export const inr = (paise: number | null | undefined) => (paise == null ? "—" : fmt.format(paise / 100));
 

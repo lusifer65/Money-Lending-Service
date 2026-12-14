@@ -38,11 +38,6 @@ export function PaymentStatusBadge({ status }: { status: string }) {
   return <Badge tone={s.tone}><T en={s.en} hi={s.hi} /></Badge>;
 }
 
-/** Label in the active language. */
-export function Bi({ en, hi, className = "" }: { en: string; hi: string; className?: string }) {
-  return <span className={className}><T en={en} hi={hi} /></span>;
-}
-
 export function PageTitle({ en, hi, action, sub, back }: { en: string; hi: string; action?: React.ReactNode; sub?: React.ReactNode; back?: string }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4 sm:mb-8">

@@ -1,7 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
 import { api, useAction } from "@/lib/client";
-import { useTr } from "@/lib/lang-client";
 import { buildSchedule, computeTerms, flatRateBps } from "@/lib/loan-calc";
 import { LOAN_POLICY, processingFeeBounds } from "@/lib/policy";
 import { FREQUENCIES, FREQUENCY_LABELS, PER_INSTALMENT_LABELS, type Frequency } from "@/lib/constants";
@@ -11,7 +10,6 @@ import { T } from "../T";
 
 export function LoanApplicationForm({ customerId, basePath }: { customerId: string; basePath: string }) {
   const { busy, error, run } = useAction();
-  const trh = useTr();
   const [v, setV] = useState({ frequency: "DAILY" as Frequency, requestedAmount: "", totalToCollect: "", requestedInstalments: "100", termDays: "30", processingFee: "", skipSundays: false });
   // The fee follows 1% of the amount until the collector edits it (allowed: 0.5%–2%).
   const [feeEdited, setFeeEdited] = useState(false);

@@ -67,7 +67,7 @@ export function TodayActions({ loanId, loanLabel, state, expectedPaise, received
           ? (mode === "missed" ? tr(`Money not received on ${dateLabel}`, `${dateLabel} को पैसे नहीं मिले`) : tr(`Money received on ${dateLabel}`, `${dateLabel} को पैसे मिले`))
           : (mode === "missed" ? tr("Money not received today", "आज पैसे नहीं मिले") : tr("Money received today", "आज पैसे मिले"))} sub={loanLabel}>
         {mode === "received" && (
-          <ReceivedForm loanId={loanId} day={day ?? istDateKey()} past={past} expectedPaise={expectedPaise} instalmentPaise={instalmentPaise} outstandingPaise={outstandingPaise} collectHref={collectHref} onDone={() => setMode(null)} />
+          <ReceivedForm loanId={loanId} day={day ?? istDateKey()} expectedPaise={expectedPaise} instalmentPaise={instalmentPaise} outstandingPaise={outstandingPaise} collectHref={collectHref} onDone={() => setMode(null)} />
         )}
         {mode === "missed" && <MissedForm loanId={loanId} day={past ? day : undefined} onDone={() => setMode(null)} />}
       </QuickDialog>
@@ -106,8 +106,8 @@ export function QuickDialog({ open, onClose, title, sub, children }: { open: boo
   );
 }
 
-function ReceivedForm({ loanId, day, past, expectedPaise, instalmentPaise, outstandingPaise, collectHref, onDone }: {
-  loanId: string; day: string; past: boolean; expectedPaise: number; instalmentPaise: number | null; outstandingPaise: number; collectHref: string; onDone: () => void;
+function ReceivedForm({ loanId, day, expectedPaise, instalmentPaise, outstandingPaise, collectHref, onDone }: {
+  loanId: string; day: string; expectedPaise: number; instalmentPaise: number | null; outstandingPaise: number; collectHref: string; onDone: () => void;
 }) {
   const { busy, error, run } = useAction();
   const start = Math.min(expectedPaise > 0 ? expectedPaise : instalmentPaise ?? 0, outstandingPaise);

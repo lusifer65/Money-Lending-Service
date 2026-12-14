@@ -1,6 +1,5 @@
 // Language helpers shared by server and client code.
 export type Lang = "en" | "hi";
-export const LANGS: Lang[] = ["en", "hi"];
 export const DEFAULT_LANG: Lang = "en";
 export const LANG_STORAGE_KEY = "lang";
 

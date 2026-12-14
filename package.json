@@ -13,6 +13,7 @@
     "db:seed": "tsx --env-file=.env --conditions=react-server prisma/seed.ts",
     "db:reset": "prisma migrate reset --force",
     "db:backup": "node --env-file=.env scripts/backup-dev.mjs",
+    "screenshots": "node scripts/screenshots.mjs",
     "db:check": "tsx --env-file=.env --conditions=react-server scripts/check-data.ts",
     "keys": "node scripts/generate-keys.mjs",
     "test:e2e": "tsx --env-file=.env scripts/e2e.ts",
