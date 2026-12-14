@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+/* Calm, trustworthy finance look: soft neutral canvas, white cards, one deep-green brand accent,
+   colour otherwise used only for meaning (paid, due, overdue). */
+@theme {
+  --color-brand-50: #eefbf5;
+  --color-brand-100: #d5f5e6;
+  --color-brand-200: #aeead0;
+  --color-brand-300: #78d8b3;
+  --color-brand-400: #3fbf91;
+  --color-brand-500: #1aa477;
+  --color-brand-600: #0e8562;
+  --color-brand-700: #0b6b50;
+  --color-brand-800: #0b5541;
+  --color-brand-900: #0a4636;
+  --color-brand-950: #042a20;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif;
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.03);
+  --shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.18), 0 4px 8px -4px rgb(16 24 40 / 0.08);
+}
+
+html { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+body { @apply bg-zinc-50 text-zinc-900 antialiased; font-feature-settings: "cv11", "ss01"; }
+::selection { @apply bg-brand-200 text-brand-950; }
+:focus-visible { @apply outline-2 outline-offset-2 outline-brand-600; }
+
+@utility card { @apply rounded-2xl bg-white p-4 shadow-card ring-1 ring-zinc-900/[0.06] sm:p-5; }
+@utility btn { @apply inline-flex min-h-11 select-none items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-[background-color,box-shadow,color,transform] duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45; }
+@utility btn-primary { @apply btn bg-brand-700 text-white shadow-sm shadow-brand-900/20 hover:bg-brand-800; }
+@utility btn-secondary { @apply btn bg-white text-zinc-800 shadow-sm ring-1 ring-zinc-300 ring-inset hover:bg-zinc-50; }
+@utility btn-ghost { @apply btn px-3 font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900; }
+@utility btn-danger { @apply btn bg-white text-red-700 ring-1 ring-red-200 ring-inset hover:bg-red-50; }
+@utility btn-success { @apply btn bg-brand-700 text-white shadow-sm hover:bg-brand-800; }
+@utility input {
+  @apply block min-h-11 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-base text-zinc-900 shadow-xs transition-shadow placeholder:text-zinc-400 focus:border-brand-600 focus:ring-4 focus:ring-brand-600/15 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-500;
+  &[type="file"] { @apply py-1.5 text-sm text-zinc-600 file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-brand-800 hover:file:bg-brand-100; }
+}
+@utility label { @apply mb-1.5 block text-[13px] font-medium text-zinc-700; }
+@utility hint { @apply mt-1.5 text-xs text-zinc-500; }
+@utility link { @apply font-medium text-brand-700 underline decoration-brand-700/25 underline-offset-4 hover:decoration-brand-700; }
+@utility table {
+  @apply w-full text-left text-sm tabular-nums;
+  & th { @apply whitespace-nowrap border-b border-zinc-200 px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 first:pl-0 last:pr-0; }
+  & td { @apply border-b border-zinc-100 px-3 py-3 align-top first:pl-0 last:pr-0; }
+  & tbody tr:last-child td { @apply border-b-0; }
+}
+
+input[type="checkbox"], input[type="radio"] { accent-color: var(--color-brand-700); }
+input[type="checkbox"] { @apply h-4 w-4; }
+
+@media print {
+  .no-print { display: none !important; }
+  body { background: white; }
+  .card, section { box-shadow: none !important; }
+}
+
+/* Single-language display: both languages are in the markup, only the active one is shown. */
+[data-l="hi"] { display: none; }
+html[data-lang="hi"] [data-l="hi"] { display: inline; }
+html[data-lang="hi"] [data-l="en"] { display: none; }
+b, strong { font-weight: 600; }
+
+/* Modal / bottom-sheet entrance (respects reduced motion). */
+@keyframes sheet-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
+.sheet-in { animation: sheet-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.fade-in { animation: fade-in 180ms ease-out; }
+.pop-in { animation: pop-in 140ms ease-out; transform-origin: top right; }
+@media (prefers-reduced-motion: reduce) { .sheet-in, .fade-in, .pop-in { animation: none; } * { transition-duration: 0ms !important; } }

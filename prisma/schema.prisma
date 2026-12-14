@@ -1,0 +1,360 @@
+// Loan Management App schema.
+// Money is stored as integer paise (1 INR = 100 paise) to avoid float errors.
+// Enum-like fields are strings validated in src/lib/constants.ts (kept as strings for portability).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String    @id @default(cuid())
+  role           String // ADMIN | COLLECTOR | CUSTOMER
+  name           String
+  mobile         String    @unique
+  email          String?   @unique
+  passwordHash   String? // bcrypt: staff password or customer password
+  googleSub      String?   @unique // customers: Google account id, set only by the customer linking it while signed in
+  googleEmail    String? // shown to the customer/staff; never used to identify the account
+  status         String    @default("ACTIVE") // ACTIVE | DISABLED
+  failedLogins   Int       @default(0)
+  lockedUntil    DateTime?
+  lastLoginAt    DateTime?
+  customerId     String?   @unique // CUSTOMER role only
+  customer       Customer? @relation("CustomerLogin", fields: [customerId], references: [id])
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  sessions          Session[]
+  assignedCustomers Customer[] @relation("AssignedCollector")
+  createdCustomers  Customer[] @relation("CreatedBy")
+  collectorLoans    Loan[]     @relation("LoanCollector")
+  paymentsCollected Payment[]  @relation("CollectedBy")
+  cashHandovers     CashHandover[] @relation("HandoverCollector")
+  cashReceived      CashHandover[] @relation("HandoverReceiver")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique // sha256 of the cookie token; raw token is never stored
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  mobile     String
+  purpose    String // CUSTOMER_LOGIN | STAFF_2FA
+  userId     String
+  codeHash   String // HMAC of code; raw OTP never stored
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([mobile, purpose])
+}
+
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+}
+
+model Customer {
+  id              String   @id @default(cuid())
+  customerNo      String   @unique
+  name            String
+  mobile          String   @unique
+  address         String // house / street / village line
+  pincode         String?
+  district        String?
+  state           String?
+  age             Int
+  occupation      String
+  shopName        String?
+  nomineeName     String? // no longer asked (owner decision, Dec 2026); kept for older records
+  nomineeRelation String?
+  // Sensitive values: AES-256-GCM encrypted. Only last-4 kept in clear for masking.
+  bankAccountEnc  String?
+  bankAccountLast4 String?
+  bankIfsc        String?
+  bankName        String?
+  aadhaarEnc      String?
+  aadhaarLast4    String?
+  aadhaarHash     String?  @unique
+  aadhaarBothSides Boolean @default(false) // one Aadhaar file shows front and back, so no separate back photo
+  kycOptional     String[] @default([]) // required KYC doc types an admin made optional for this customer // HMAC for duplicate detection without decrypting
+  panEnc          String?
+  panLast4        String?
+  collectorId     String
+  collector       User     @relation("AssignedCollector", fields: [collectorId], references: [id])
+  createdById     String
+  createdBy       User     @relation("CreatedBy", fields: [createdById], references: [id])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  login      User?       @relation("CustomerLogin")
+  loans      Loan[]
+  documents  Document[]
+  grievances Grievance[]
+  uploadRequests UploadRequest[]
+
+  @@index([collectorId])
+}
+
+/// Shared pick-list for "Business / occupation". New values are added when a customer is saved with one.
+model Occupation {
+  id          String   @id @default(cuid())
+  name        String
+  nameKey     String   @unique // lower-cased, for duplicate checks
+  createdById String?
+  createdAt   DateTime @default(now())
+}
+
+model Loan {
+  id                  String    @id @default(cuid())
+  loanNo              String    @unique
+  customerId          String
+  customer            Customer  @relation(fields: [customerId], references: [id])
+  collectorId         String // denormalised from customer for scoped queries
+  collector           User      @relation("LoanCollector", fields: [collectorId], references: [id])
+  status              String    @default("DRAFT")
+
+  // Application (collector)
+  requestedAmountPaise Int
+  requestedInstalments Int // number of collections: days (DAILY), weeks (WEEKLY), 1 (ONE_TIME)
+  requestedFrequency  String    @default("DAILY") // DAILY | WEEKLY | ONE_TIME
+  requestedTermDays   Int? // ONE_TIME only: repay in one go after this many days
+  requestedTotalPaise Int? // proposed amount to collect back (interest = this − requestedAmountPaise); admin decides
+  requestedProcessingFeePaise Int? // proposed fee, deducted from the amount handed over
+  requestedSkipSundays Boolean @default(false)
+  purpose             String
+  monthlyIncomePaise  Int? // optional (no longer asked on the application form)
+  createdById         String
+  submittedAt         DateTime?
+
+  // Review (admin)
+  reviewChecklist     String? // JSON {kyc, affordability, documents, fraud}
+  decisionReason      String?
+  decidedById         String?
+  decidedAt           DateTime?
+
+  // Approved terms (admin only)
+  principalPaise      Int?
+  interestRateBps     Int? // flat rate for whole term, basis points (1250 = 12.50%)
+  processingFeePaise  Int?
+  frequency           String? // DAILY | WEEKLY | ONE_TIME
+  termDays            Int? // ONE_TIME only: days from disbursement to the single repayment
+  skipSundays         Boolean   @default(false)
+  instalmentCount     Int?
+  instalmentPaise     Int?
+  totalInterestPaise  Int?
+  totalPayablePaise   Int?
+  aprBps              Int? // effective annualised rate (IRR) for disclosure
+
+  // Disbursement (admin)
+  disbursedAt         DateTime?
+  disbursedAmountPaise Int?
+  disbursementMode    String?
+  disbursementRef     String?   @unique
+  companyAccountId    String?
+  companyAccount      CompanyAccount? @relation(fields: [companyAccountId], references: [id])
+  disbursedById       String?
+  firstDueDate        DateTime?
+
+  closedAt            DateTime?
+  writeOffReason      String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  instalments Instalment[]
+  payments    Payment[]
+  documents   Document[]
+  missedCollections MissedCollection[]
+
+  @@index([collectorId, status])
+  @@index([customerId])
+  @@index([status])
+}
+
+model Instalment {
+  id          String   @id @default(cuid())
+  loanId      String
+  loan        Loan     @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  seq         Int
+  dueDate     DateTime
+  amountPaise Int
+
+  @@unique([loanId, seq])
+  @@index([dueDate])
+}
+
+/// Staff note that no money came in on a day ("Not received today"). Received money is a Payment.
+model MissedCollection {
+  id           String   @id @default(cuid())
+  loanId       String
+  loan         Loan     @relation(fields: [loanId], references: [id])
+  day          DateTime // start of the IST day
+  reason       String // NOT_HOME | NO_MONEY | PROMISED_LATER | SHOP_CLOSED | OTHER
+  note         String?
+  recordedById String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([loanId, day])
+  @@index([day])
+}
+
+model Payment {
+  id              String    @id @default(cuid())
+  receiptNo       String    @unique
+  loanId          String
+  loan            Loan      @relation(fields: [loanId], references: [id])
+  amountPaise     Int
+  paidOn          DateTime
+  method          String // CASH | UPI | BANK_TRANSFER
+  referenceNo     String?   @unique // UPI / bank transaction reference, cannot be reused
+  bookReceiptNo   String?   @unique // physical receipt book number, if used
+  companyAccountId String? // company account that received a non-cash payment
+  companyAccount  CompanyAccount? @relation(fields: [companyAccountId], references: [id])
+  status          String    @default("CONFIRMED") // CONFIRMED | PENDING (customer upload) | REJECTED
+  source          String    @default("COLLECTOR") // COLLECTOR | CUSTOMER | ADMIN
+  collectedById   String?
+  collectedBy     User?     @relation("CollectedBy", fields: [collectedById], references: [id])
+  idempotencyKey  String    @unique // client-generated; blocks double-submit
+  note            String?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  documents Document[]
+
+  @@index([loanId, status])
+  @@index([paidOn])
+  @@index([collectedById, paidOn])
+}
+
+/// Cash a collector handed over to the company (admin marks it received). Append-only.
+model CashHandover {
+  id             String   @id @default(cuid())
+  collectorId    String
+  collector      User     @relation("HandoverCollector", fields: [collectorId], references: [id])
+  amountPaise    Int
+  receivedOn     DateTime // start of the IST day
+  method         String // CASH | UPI | BANK_TRANSFER
+  referenceNo    String?
+  note           String?
+  receivedById   String
+  receivedBy     User     @relation("HandoverReceiver", fields: [receivedById], references: [id])
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([collectorId])
+  @@index([receivedOn])
+}
+
+/// Staff ask a customer to upload something (a KYC document or a payment proof). Customers can upload
+/// only when asked; they see open requests as a popup and a banner on their dashboard.
+model UploadRequest {
+  id            String    @id @default(cuid())
+  customerId    String
+  customer      Customer  @relation(fields: [customerId], references: [id])
+  loanId        String? // set for PAYMENT_PROOF
+  kind          String // DOCUMENT | PAYMENT_PROOF
+  docType       String? // set for DOCUMENT
+  message       String?
+  status        String    @default("OPEN") // OPEN | DONE | CANCELLED
+  requestedById String
+  documentId    String?
+  paymentId     String?
+  closedById    String?
+  closedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([customerId, status])
+}
+
+model Document {
+  id           String    @id @default(cuid())
+  type         String // PHOTO | AADHAAR | PAN | ADDRESS_PROOF | CANCELLED_CHEQUE | OTHER_KYC | DISBURSEMENT_PROOF | PAYMENT_PROOF
+  customerId   String?
+  customer     Customer? @relation(fields: [customerId], references: [id])
+  loanId       String?
+  loan         Loan?     @relation(fields: [loanId], references: [id])
+  paymentId    String?
+  payment      Payment?  @relation(fields: [paymentId], references: [id])
+  storageKey   String    @unique // random file name inside UPLOAD_DIR (encrypted bytes)
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  originalName String
+  uploadedById String
+  createdAt    DateTime  @default(now())
+  deletedAt    DateTime?
+
+  @@index([customerId])
+  @@index([loanId])
+  @@index([paymentId])
+}
+
+model CompanyAccount {
+  id            String   @id @default(cuid())
+  label         String
+  type          String // BANK | UPI
+  accountMasked String // e.g. "HDFC ••••4321" or "company@upi" – never a staff personal account
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  loans    Loan[]
+  payments Payment[]
+}
+
+model Grievance {
+  id           String    @id @default(cuid())
+  customerId   String
+  customer     Customer  @relation(fields: [customerId], references: [id])
+  subject      String
+  message      String
+  status       String    @default("OPEN") // OPEN | RESOLVED
+  response     String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([status])
+}
+
+// Append-only. UPDATE/DELETE are blocked by database triggers (see migrations)
+// and each row is hash-chained to the previous one for tamper evidence.
+model AuditLog {
+  id         String   @id @default(cuid())
+  seq        Int      @unique
+  actorId    String?
+  actorRole  String
+  action     String
+  entityType String
+  entityId   String?
+  oldValues  String? // JSON (sensitive fields redacted)
+  newValues  String? // JSON (sensitive fields redacted)
+  ip         String?
+  userAgent  String?
+  prevHash   String
+  hash       String
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+}

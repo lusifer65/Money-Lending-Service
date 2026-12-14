@@ -1,0 +1,25 @@
+-- Starting pick-list for Business / occupation (admins can delete entries later).
+INSERT INTO "Occupation" ("id", "name", "nameKey") VALUES
+  (gen_random_uuid()::text, 'General store (Kirana)', 'general store (kirana)'),
+  (gen_random_uuid()::text, 'Vegetable vendor', 'vegetable vendor'),
+  (gen_random_uuid()::text, 'Fruit vendor', 'fruit vendor'),
+  (gen_random_uuid()::text, 'Tea stall', 'tea stall'),
+  (gen_random_uuid()::text, 'Dairy / milk', 'dairy / milk'),
+  (gen_random_uuid()::text, 'Tailor', 'tailor'),
+  (gen_random_uuid()::text, 'Clothing shop', 'clothing shop'),
+  (gen_random_uuid()::text, 'Mobile shop', 'mobile shop'),
+  (gen_random_uuid()::text, 'Medical store', 'medical store'),
+  (gen_random_uuid()::text, 'Hardware shop', 'hardware shop'),
+  (gen_random_uuid()::text, 'Beauty parlour', 'beauty parlour'),
+  (gen_random_uuid()::text, 'Salon / barber', 'salon / barber'),
+  (gen_random_uuid()::text, 'Auto / taxi driver', 'auto / taxi driver'),
+  (gen_random_uuid()::text, 'Street food stall', 'street food stall'),
+  (gen_random_uuid()::text, 'Bakery / sweets', 'bakery / sweets'),
+  (gen_random_uuid()::text, 'Electrician', 'electrician'),
+  (gen_random_uuid()::text, 'Plumber', 'plumber'),
+  (gen_random_uuid()::text, 'Carpenter', 'carpenter'),
+  (gen_random_uuid()::text, 'Farmer', 'farmer'),
+  (gen_random_uuid()::text, 'Daily wage worker', 'daily wage worker'),
+  (gen_random_uuid()::text, 'Shoe shop', 'shoe shop'),
+  (gen_random_uuid()::text, 'Stationery shop', 'stationery shop')
+ON CONFLICT ("nameKey") DO NOTHING;
