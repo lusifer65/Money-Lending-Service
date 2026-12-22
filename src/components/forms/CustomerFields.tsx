@@ -10,7 +10,7 @@ import { Req } from "../FormBits";
  * "Business / occupation": type to filter the shared list or enter a new one.
  * A new value joins the list when the customer is saved. Admins can remove options (×).
  */
-export function OccupationPicker({ canDelete = false }: { canDelete?: boolean }) {
+export function OccupationPicker({ canDelete = false, req = true }: { canDelete?: boolean; req?: boolean }) {
   const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
   const [value, setValue] = useState("");
   const [open, setOpen] = useState(false);
@@ -43,10 +43,10 @@ export function OccupationPicker({ canDelete = false }: { canDelete?: boolean })
 
   return (
     <div className="block" ref={box}>
-      <label htmlFor="occupation" className="label"><T en="Business / occupation" hi="व्यवसाय / काम" /><Req /></label>
+      <label htmlFor="occupation" className="label"><T en="Business / occupation" hi="व्यवसाय / काम" />{req && <Req />}</label>
       <div className="relative">
         <input
-          id="occupation" name="occupation" className="input pr-9" required minLength={2} maxLength={100} autoComplete="off"
+          id="occupation" name="occupation" className="input pr-9" required={req} minLength={2} maxLength={100} autoComplete="off"
           value={value} placeholder={tr("Choose or type", "चुनें या लिखें")}
           onChange={(e) => { setValue(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
@@ -82,7 +82,7 @@ export function OccupationPicker({ canDelete = false }: { canDelete?: boolean })
 }
 
 /** Address line + pincode; district and state fill in from the pincode (still editable). */
-export function AddressFields() {
+export function AddressFields({ req = true }: { req?: boolean }) {
   const [pin, setPin] = useState("");
   const [district, setDistrict] = useState("");
   const [state, setState] = useState("");
@@ -107,13 +107,13 @@ export function AddressFields() {
   return (
     <div className="space-y-4">
       <label className="block">
-        <span className="label"><T en="House / street / village" hi="मकान / गली / गांव" /><Req /></span>
-        <input name="address" className="input" required minLength={3} maxLength={300} autoComplete="street-address" />
+        <span className="label"><T en="House / street / village" hi="मकान / गली / गांव" />{req && <Req />}</span>
+        <input name="address" className="input" required={req} minLength={3} maxLength={300} autoComplete="street-address" />
       </label>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <label className="col-span-2 block sm:col-span-1">
-          <span className="label"><T en="Pincode" hi="पिनकोड" /><Req /></span>
-          <input name="pincode" className="input tabular-nums" inputMode="numeric" pattern="[1-9][0-9]{5}" maxLength={6} required
+          <span className="label"><T en="Pincode" hi="पिनकोड" />{req && <Req />}</span>
+          <input name="pincode" className="input tabular-nums" inputMode="numeric" pattern="[1-9][0-9]{5}" maxLength={6} required={req}
             value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} autoComplete="postal-code" />
           <span className="hint block">
             {status === "loading" && <T en="Finding district…" hi="ज़िला खोज रहे हैं…" />}
@@ -122,13 +122,13 @@ export function AddressFields() {
           </span>
         </label>
         <label className="block">
-          <span className="label"><T en="District" hi="ज़िला" /><Req /></span>
-          <input name="district" className={`input ${locked ? "bg-zinc-50 text-zinc-600" : ""}`} required minLength={2} maxLength={60} value={district} readOnly={locked} tabIndex={locked ? -1 : undefined}
+          <span className="label"><T en="District" hi="ज़िला" />{req && <Req />}</span>
+          <input name="district" className={`input ${locked ? "bg-zinc-50 text-zinc-600" : ""}`} required={req} minLength={2} maxLength={60} value={district} readOnly={locked} tabIndex={locked ? -1 : undefined}
             placeholder={locked ? tr("Fills from pincode", "पिनकोड से भरेगा") : ""} onChange={(e) => setDistrict(e.target.value)} />
         </label>
         <label className="block">
-          <span className="label"><T en="State" hi="राज्य" /><Req /></span>
-          <input name="state" className={`input ${locked ? "bg-zinc-50 text-zinc-600" : ""}`} required minLength={2} maxLength={60} value={state} readOnly={locked} tabIndex={locked ? -1 : undefined}
+          <span className="label"><T en="State" hi="राज्य" />{req && <Req />}</span>
+          <input name="state" className={`input ${locked ? "bg-zinc-50 text-zinc-600" : ""}`} required={req} minLength={2} maxLength={60} value={state} readOnly={locked} tabIndex={locked ? -1 : undefined}
             placeholder={locked ? tr("Fills from pincode", "पिनकोड से भरेगा") : ""} onChange={(e) => setState(e.target.value)} />
         </label>
       </div>

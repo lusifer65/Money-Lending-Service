@@ -56,7 +56,7 @@ src/
     T.tsx                bilingual text: <T en="…" hi="…" />
   lib/
     services/            business logic (customers, loans, payments, documents, reports, admin, auth)
-    policy.ts            loan product limits (amount, tenure, fee 0.5–2%, interest cap, APR cap)
+    policy.ts            loan product limits (amount, tenure, fee 0.5–2% up to ₹1,000, interest cap, APR cap)
     loan-calc.ts         pure maths: totals, instalments, schedule dates, APR
     ledger.ts            pure maths: allocates payments to instalments (FIFO), overdue, balance
     access.ts            customerScope / loanScope / paymentScope / canViewDocType

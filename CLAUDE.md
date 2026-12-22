@@ -33,14 +33,14 @@ Build a secure, mobile-first loan-management application for daily loan collecti
 1. Collector creates customer profile and uploads required documents.
 2. Collector submits a loan application.
 3. Admin reviews KYC, affordability, documents, and fraud flags.
-4. Admin approves or rejects the application with a recorded reason.
+4. Admin approves or rejects the application. Documents, review checklist and remarks are optional for admin approval; rejection needs a recorded reason (owner decision, Dec 2026).
 5. Admin records disbursement and uploads proof.
 6. Collector records authorised daily repayments and provides a receipt.
 7. Customer sees the updated ledger and balance immediately.
 
 ## Customer information
 
-Collect only necessary information:
+Collect only necessary information. Admin can register a customer with only name and age; collectors must fill the required fields (owner decision, Dec 2026).
 
 - Name, mobile number, address (house/street, pincode, district, state), age, occupation/business type, and bank-account details. No nominee (owner decision, Dec 2026).
 - KYC documents: customer photo and Aadhaar front and back (one file may show both sides) are required; PAN card and cancelled cheque optional. Admin can make a required document optional for one customer. JPG or PDF.

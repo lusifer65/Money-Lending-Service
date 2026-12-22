@@ -32,7 +32,7 @@ export async function CustomerList({ user, base, q, newAction }: { user: Session
                       <span className="truncate font-semibold">{c.name}</span>
                       {c.loans[0] && <StatusBadge status={c.loans[0].status} />}
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-zinc-500">{c.customerNo} · {c.mobile}{c.occupation ? ` · ${c.occupation}` : ""}</div>
+                    <div className="mt-0.5 truncate text-xs text-zinc-500">{c.customerNo}{c.mobile ? ` · ${c.mobile}` : ""}{c.occupation ? ` · ${c.occupation}` : ""}</div>
                     {user.role === "ADMIN" && <div className="mt-0.5 truncate text-xs text-zinc-400"><T en="Collector" hi="कलेक्टर" />: {c.collector.name}</div>}
                   </div>
                   <Icon name="chevronRight" className="h-4 w-4 text-zinc-300" />

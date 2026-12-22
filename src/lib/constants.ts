@@ -41,7 +41,7 @@ export const PAYMENT_STATUS_LABELS: Record<string, { en: string; hi: string; ton
 
 export const DOC_TYPES = [
   "PHOTO", "AADHAAR", "AADHAAR_BACK", "PAN", "ADDRESS_PROOF", "CANCELLED_CHEQUE", "OTHER_KYC",
-  "DISBURSEMENT_PROOF", "PAYMENT_PROOF",
+  "DISBURSEMENT_PROOF", "PAYMENT_PROOF", "LOAN_ATTACHMENT",
 ] as const;
 export type DocType = (typeof DOC_TYPES)[number];
 
@@ -66,24 +66,22 @@ export const DOC_LABELS: Record<DocType, string> = {
   OTHER_KYC: "Other KYC / अन्य KYC",
   DISBURSEMENT_PROOF: "Disbursement Proof / भुगतान प्रमाण",
   PAYMENT_PROOF: "Payment Proof / भुगतान स्क्रीनशॉट",
+  LOAN_ATTACHMENT: "Additional document / अतिरिक्त दस्तावेज़",
 };
 
-/** How the customer repays: every day, once a week, or all at once on one date. */
-export const FREQUENCIES = ["DAILY", "WEEKLY", "ONE_TIME"] as const;
+/** How the customer repays: every day, once a week, every N days, or all at once on one date. */
+export const FREQUENCIES = ["DAILY", "WEEKLY", "CUSTOM", "ONE_TIME"] as const;
 export type Frequency = (typeof FREQUENCIES)[number];
 export const FREQUENCY_LABELS: Record<Frequency, { en: string; hi: string }> = {
   DAILY: { en: "Daily", hi: "रोज़ (दैनिक)" },
   WEEKLY: { en: "Weekly", hi: "हफ्ते में एक बार" },
+  CUSTOM: { en: "Custom", hi: "अपने हिसाब से" },
   ONE_TIME: { en: "One time", hi: "एक बार में" },
-};
-/** Label for one instalment's amount, e.g. "Per day". */
-export const PER_INSTALMENT_LABELS: Record<Frequency, { en: string; hi: string }> = {
-  DAILY: { en: "Per day", hi: "प्रति दिन" },
-  WEEKLY: { en: "Per week", hi: "प्रति हफ्ता" },
-  ONE_TIME: { en: "One payment", hi: "एक बार का भुगतान" },
 };
 
 export const DISBURSEMENT_MODES = ["UPI", "BANK_TRANSFER", "CHEQUE"] as const;
+/** Most transfers (company accounts) one disbursement can be split into. */
+export const MAX_DISBURSEMENT_PARTS = 5;
 
 /** Why money did not come in on a day ("Not received"). Neutral wording only. */
 export const MISSED_REASONS = ["NOT_HOME", "NO_MONEY", "PROMISED_LATER", "SHOP_CLOSED", "OTHER"] as const;

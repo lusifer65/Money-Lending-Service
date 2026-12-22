@@ -8,6 +8,7 @@ const NAV: NavItem[] = [
   { href: "/admin/customers", en: "Customers", hi: "ग्राहक", icon: "users" },
   { href: "/admin/reports", en: "Reports", hi: "रिपोर्ट", icon: "chart" },
   { href: "/admin/payments", en: "Verify payments", hi: "भुगतान जांच", icon: "inbox", more: true },
+  { href: "/admin/investment", en: "Investment & earnings", hi: "निवेश और कमाई", icon: "rupee", more: true },
   { href: "/admin/cash", en: "Collector cash", hi: "कलेक्टर नकद", icon: "wallet", more: true },
   { href: "/admin/collectors", en: "Collectors", hi: "कलेक्टर", icon: "userCheck", more: true },
   { href: "/admin/grievances", en: "Grievances", hi: "शिकायतें", icon: "message", more: true },

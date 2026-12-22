@@ -17,7 +17,7 @@ export async function saveDocument(
   link: { type: DocType; customerId?: string; loanId?: string; paymentId?: string },
   db: Db = prisma,
 ) {
-  const stored = await storeUpload(file, { imagesOnly: link.type === "PHOTO" });
+  const stored = await storeUpload(file, { imagesOnly: link.type === "PHOTO", media: link.type === "LOAN_ATTACHMENT" });
   const doc = await db.document.create({
     data: { ...stored, type: link.type, customerId: link.customerId, loanId: link.loanId, paymentId: link.paymentId, uploadedById: actor.user.id },
   });
@@ -75,7 +75,8 @@ export async function listDocuments(user: SessionUser, filter: { customerId?: st
   if (filter.paymentIds?.length) or.push({ paymentId: { in: filter.paymentIds } });
   if (!or.length) return [];
   const docs = await prisma.document.findMany({
-    where: { deletedAt: null, OR: or },
+    // Staff-only loan attachments are not even listed for customers.
+    where: { deletedAt: null, OR: or, ...(user.role === "CUSTOMER" ? { type: { not: "LOAN_ATTACHMENT" } } : {}) },
     orderBy: { createdAt: "desc" },
     select: { id: true, type: true, mimeType: true, sizeBytes: true, createdAt: true, paymentId: true, loanId: true, customerId: true },
   });

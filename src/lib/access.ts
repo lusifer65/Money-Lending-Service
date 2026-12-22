@@ -39,6 +39,8 @@ export function paymentScope(user: SessionUser): Prisma.PaymentWhereInput {
 export function canViewDocType(user: SessionUser, type: DocType): boolean {
   if (user.role === "ADMIN") return true;
   if (SENSITIVE_DOC_TYPES.includes(type)) return false; // Aadhaar, PAN, cheque etc: admin only
-  if (user.role === "COLLECTOR") return type === "PHOTO" || type === "PAYMENT_PROOF";
+  // Loan attachments (photo / PDF / video / audio added with the application) are staff-only.
+  if (user.role === "COLLECTOR") return type === "PHOTO" || type === "PAYMENT_PROOF" || type === "LOAN_ATTACHMENT";
+  if (type === "LOAN_ATTACHMENT") return false;
   return type === "PHOTO" || type === "PAYMENT_PROOF" || type === "DISBURSEMENT_PROOF";
 }

@@ -13,7 +13,8 @@ const logFile = path.join(P.logs, "backup.log");
 const log = (m) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); appendFileSync(logFile, line + "\n"); };
 const pgEnv = { ...process.env, PGPASSWORD: db.password };
 
-mkdirSync(dir, { recursive: true });
+mkdirSync(P.backups, { recursive: true });
+mkdirSync(dir); // fails if it already exists: never write over an earlier backup
 try {
   // 1. Database
   const dump = path.join(dir, "database.dump");
@@ -44,7 +45,7 @@ try {
 
 // Prune: keep BACKUP_KEEP_DAYS days, and always the newest 7 backups.
 const keepDays = Number(cfg.BACKUP_KEEP_DAYS || 30);
-const all = readdirSync(P.backups).filter((d) => /^\d{8}-\d{4}$/.test(d)).sort().reverse();
+const all = readdirSync(P.backups).filter((d) => /^\d{8}-\d{4}(\d{2})?$/.test(d)).sort().reverse();
 for (const d of all.slice(7)) {
   const age = (Date.now() - statSync(path.join(P.backups, d)).mtimeMs) / 86_400_000;
   if (age > keepDays) { rmSync(path.join(P.backups, d), { recursive: true, force: true }); log(`  removed old backup ${d}`); }

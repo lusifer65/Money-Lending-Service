@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DOC_TYPES, FREQUENCIES, PAYMENT_METHODS, DISBURSEMENT_MODES, MISSED_REASONS } from "./constants";
+import { DOC_TYPES, FREQUENCIES, PAYMENT_METHODS, DISBURSEMENT_MODES, MAX_DISBURSEMENT_PARTS, MISSED_REASONS } from "./constants";
 
 // Strip control characters and trim free text.
 const clean = (max: number, min = 1) =>
@@ -49,19 +49,21 @@ export const rupeesToPaise = (max = 10_000_000) =>
     .refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6, "Max 2 decimal places")
     .transform((n) => Math.round(n * 100));
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use date format YYYY-MM-DD");
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use date format YYYY-MM-DD")
+  .refine((s) => { const d = new Date(`${s}T00:00:00Z`); return !isNaN(d.getTime()) && d.toISOString().startsWith(s); }, "Invalid date / तारीख गलत");
 
 export const pincodeSchema = z.string().trim().regex(/^[1-9]\d{5}$/, "Enter a 6-digit pincode / 6 अंकों का पिनकोड");
 
+// Only name and age are always needed. Collectors must also fill the contact fields (checked in createCustomer).
 export const customerCreateSchema = z.object({
   name: clean(100, 2),
-  mobile: mobileSchema,
-  address: clean(300, 3), // house / street / village
-  pincode: pincodeSchema,
-  district: clean(60, 2),
-  state: clean(60, 2),
+  mobile: z.preprocess(emptyToUndef, mobileSchema.optional()),
+  address: z.preprocess(emptyToUndef, clean(300, 3).optional()), // house / street / village
+  pincode: z.preprocess(emptyToUndef, pincodeSchema.optional()),
+  district: z.preprocess(emptyToUndef, clean(60, 2).optional()),
+  state: z.preprocess(emptyToUndef, clean(60, 2).optional()),
   age: z.coerce.number().int().min(21, "Age must be more than 20 / उम्र 20 वर्ष से अधिक हो").max(80),
-  occupation: clean(100, 2),
+  occupation: z.preprocess(emptyToUndef, clean(100, 2).optional()),
   shopName: optionalClean(100),
   aadhaarBothSides: z.preprocess((v) => v === true || v === "on" || v === "true", z.boolean()).optional(),
   // Admin only: required documents to treat as optional for this customer (comma-separated in forms).
@@ -84,9 +86,9 @@ export const loanApplicationSchema = z.object({
   // Total the collector proposes to collect back; interest = this − requestedAmount. Admin confirms on approval.
   totalToCollect: rupeesToPaise(2_000_000),
   frequency: z.enum(FREQUENCIES).default("DAILY"),
-  // DAILY: number of days · WEEKLY: number of weeks · ONE_TIME: ignored (always 1)
+  // DAILY: number of days · WEEKLY: number of weeks · ONE_TIME: ignored (always 1) · CUSTOM: total days ÷ days between collections
   requestedInstalments: z.coerce.number().int().min(1).max(365),
-  termDays: optionalDays, // ONE_TIME: repay after this many days
+  termDays: optionalDays, // ONE_TIME: repay after this many days · CUSTOM: collect every this many days
   // Optional: defaults to 1% of amount given; collector may set 0.5%–2% (checked in the service).
   processingFee: z.coerce.number().min(0).max(100_000).transform((n) => Math.round(n * 100)).optional(),
   skipSundays: z.preprocess((v) => v === true || v === "on" || v === "true", z.boolean()),
@@ -110,19 +112,44 @@ export const termsSchema = z.object({
   skipSundays: z.coerce.boolean().default(false),
 });
 
+// Part of the money taken from collections on other loans (rupees -> paise); the rest is own money.
+const fromCollections = z.preprocess(emptyToUndef, z.coerce.number().min(0).max(1_000_000).transform((n) => Math.round(n * 100)).optional());
+
 export const decisionSchema = z.discriminatedUnion("decision", [
-  z.object({ decision: z.literal("APPROVE"), reason: clean(500, 3), checklist: checklistSchema, terms: termsSchema }),
+  z.object({ decision: z.literal("APPROVE"), reason: optionalClean(500), checklist: checklistSchema.partial().default({}), terms: termsSchema,
+    givenOn: z.preprocess(emptyToUndef, isoDate.optional()), firstDueDate: z.preprocess(emptyToUndef, isoDate.optional()), fromCollections }),
   z.object({ decision: z.literal("REJECT"), reason: clean(500, 3), checklist: checklistSchema.partial().optional() }),
 ]);
 
-export const disburseSchema = z.object({
+/** Collector's commission on a loan: 0 or more. A blank box is an error, not 0. */
+export const commissionSchema = z.object({
+  amount: z.preprocess((v) => (v === null || typeof v === "boolean" ? undefined : emptyToUndef(v)), z.coerce.number({ message: "Enter an amount / राशि भरें" })
+    .min(0, "Commission cannot be less than 0 / कमीशन 0 से कम नहीं हो सकता").max(1_000_000, "Amount too large / राशि बहुत बड़ी है")
+    .refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6, "Max 2 decimal places")
+    .transform((n) => Math.round(n * 100))),
+});
+
+const disbursementPart = z.object({
   amount: rupeesToPaise(1_000_000),
   mode: z.enum(DISBURSEMENT_MODES),
   reference: clean(64, 4),
   companyAccountId: z.string().cuid("Select company account / कंपनी खाता चुनें"),
+});
+
+// `parts` arrives as JSON text in the form (one entry per account paid from). A single payment may
+// also be sent as plain amount / mode / reference / companyAccountId fields.
+export const disburseSchema = z.preprocess((v) => {
+  if (!v || typeof v !== "object") return v;
+  const f = v as Record<string, unknown>;
+  if (f.parts === undefined) return { ...f, parts: [{ amount: f.amount, mode: f.mode, reference: f.reference, companyAccountId: f.companyAccountId }] };
+  if (typeof f.parts !== "string") return f;
+  try { return { ...f, parts: JSON.parse(f.parts) }; } catch { return { ...f, parts: null }; }
+}, z.object({
+  parts: z.array(disbursementPart).min(1).max(MAX_DISBURSEMENT_PARTS),
   disbursedOn: isoDate,
   firstDueDate: isoDate,
-});
+  fromCollections,
+}));
 
 export const paymentSchema = z.object({
   loanId: z.string().cuid(),

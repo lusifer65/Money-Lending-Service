@@ -76,13 +76,13 @@ model Customer {
   id              String   @id @default(cuid())
   customerNo      String   @unique
   name            String
-  mobile          String   @unique
-  address         String // house / street / village line
+  mobile          String?  @unique // optional when admin registers; no app login until added
+  address         String? // house / street / village line
   pincode         String?
   district        String?
   state           String?
   age             Int
-  occupation      String
+  occupation      String?
   shopName        String?
   nomineeName     String? // no longer asked (owner decision, Dec 2026); kept for older records
   nomineeRelation String?
@@ -134,9 +134,9 @@ model Loan {
 
   // Application (collector)
   requestedAmountPaise Int
-  requestedInstalments Int // number of collections: days (DAILY), weeks (WEEKLY), 1 (ONE_TIME)
-  requestedFrequency  String    @default("DAILY") // DAILY | WEEKLY | ONE_TIME
-  requestedTermDays   Int? // ONE_TIME only: repay in one go after this many days
+  requestedInstalments Int? // number of collections: days (DAILY), weeks (WEEKLY), 1 (ONE_TIME); CUSTOM: total days ÷ termDays (null on a few older ones: admin sets it at approval)
+  requestedFrequency  String    @default("DAILY") // DAILY | WEEKLY | CUSTOM | ONE_TIME
+  requestedTermDays   Int? // ONE_TIME: repay in one go after this many days · CUSTOM: days between collections
   requestedTotalPaise Int? // proposed amount to collect back (interest = this − requestedAmountPaise); admin decides
   requestedProcessingFeePaise Int? // proposed fee, deducted from the amount handed over
   requestedSkipSundays Boolean @default(false)
@@ -155,8 +155,8 @@ model Loan {
   principalPaise      Int?
   interestRateBps     Int? // flat rate for whole term, basis points (1250 = 12.50%)
   processingFeePaise  Int?
-  frequency           String? // DAILY | WEEKLY | ONE_TIME
-  termDays            Int? // ONE_TIME only: days from disbursement to the single repayment
+  frequency           String? // DAILY | WEEKLY | CUSTOM | ONE_TIME
+  termDays            Int? // ONE_TIME: days from disbursement to the single repayment · CUSTOM: days between collections
   skipSundays         Boolean   @default(false)
   instalmentCount     Int?
   instalmentPaise     Int?
@@ -165,14 +165,18 @@ model Loan {
   aprBps              Int? // effective annualised rate (IRR) for disclosure
 
   // Disbursement (admin)
+  givenOn             DateTime? // chosen at approval (may be in the past); prefills the disbursement
+  fromCollectionsPaise Int? // part of the handed-over amount taken from collections; the rest is own money
   disbursedAt         DateTime?
   disbursedAmountPaise Int?
-  disbursementMode    String?
+  disbursementMode    String? // mode / ref / account of the first DisbursementPart
   disbursementRef     String?   @unique
   companyAccountId    String?
   companyAccount      CompanyAccount? @relation(fields: [companyAccountId], references: [id])
   disbursedById       String?
   firstDueDate        DateTime?
+
+  commissionPaise     Int       @default(0) // paid to the collector for this loan; admin only, set after disbursement (DB CHECK >= 0)
 
   closedAt            DateTime?
   writeOffReason      String?
@@ -183,6 +187,7 @@ model Loan {
   payments    Payment[]
   documents   Document[]
   missedCollections MissedCollection[]
+  disbursementParts DisbursementPart[]
 
   @@index([collectorId, status])
   @@index([customerId])
@@ -319,6 +324,23 @@ model CompanyAccount {
 
   loans    Loan[]
   payments Payment[]
+  disbursementParts DisbursementPart[]
+}
+
+/// One transfer of a loan's disbursement; a loan may be paid out from several company accounts.
+model DisbursementPart {
+  id               String         @id @default(cuid())
+  loanId           String
+  loan             Loan           @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  seq              Int
+  amountPaise      Int // DB CHECK > 0; the parts add up to Loan.disbursedAmountPaise
+  mode             String // UPI | BANK_TRANSFER | CHEQUE
+  reference        String         @unique
+  companyAccountId String
+  companyAccount   CompanyAccount @relation(fields: [companyAccountId], references: [id])
+  createdAt        DateTime       @default(now())
+
+  @@unique([loanId, seq])
 }
 
 model Grievance {

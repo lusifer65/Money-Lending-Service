@@ -9,11 +9,12 @@ import { env } from "../env";
 import { badRequest, conflict, forbidden, notFound } from "../errors";
 import { computeLedger } from "../ledger";
 import { buildSchedule, computeAprBps, computeTerms, flatRateBps, type TermsInput } from "../loan-calc";
-import { LOAN_POLICY, policyViolations, processingFeeBounds, toTerms } from "../policy";
+import { LOAN_POLICY, policyViolations, processingFeeBounds, toTerms, usesTermDays } from "../policy";
 import { istDateKey, istDayStart } from "../money";
-import { REPAYABLE_STATUSES, REQUIRED_KYC, type Frequency, type LoanStatus } from "../constants";
+import { MAX_DISBURSEMENT_PARTS, REPAYABLE_STATUSES, REQUIRED_KYC, type Frequency, type LoanStatus } from "../constants";
 import { decisionSchema, disburseSchema, loanApplicationSchema } from "../validation";
 import { saveDocument } from "./documents";
+import { availableFromCollections } from "./investment";
 import type { Actor, SessionUser } from "../auth-types";
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -37,7 +38,11 @@ export function termsOf(loan: {
   };
 }
 
-export async function createApplication(actor: Actor, input: z.infer<typeof loanApplicationSchema>) {
+/** Most extra files (photo / PDF / video / audio) attached to one loan application. */
+export const MAX_LOAN_ATTACHMENTS = 3;
+
+export async function createApplication(actor: Actor, input: z.infer<typeof loanApplicationSchema>, attachments: File[] = []) {
+  if (attachments.length > MAX_LOAN_ATTACHMENTS) throw badRequest(`Up to ${MAX_LOAN_ATTACHMENTS} additional documents / अधिकतम ${MAX_LOAN_ATTACHMENTS} अतिरिक्त दस्तावेज़`);
   const customer = await prisma.customer.findFirst({ where: { AND: [{ id: input.customerId }, customerScope(actor.user)] } });
   if (!customer) throw notFound();
   const open = await prisma.loan.count({ where: { customerId: customer.id, status: { in: OPEN_STATUSES } } });
@@ -46,7 +51,7 @@ export async function createApplication(actor: Actor, input: z.infer<typeof loan
   const processingFee = input.processingFee ?? processingFeeBounds(input.requestedAmount).defaultPaise;
   const oneTime = input.frequency === "ONE_TIME";
   const instalments = oneTime ? 1 : input.requestedInstalments;
-  const termDays = oneTime ? input.termDays ?? null : null;
+  const termDays = usesTermDays(input.frequency) ? input.termDays ?? null : null;
   const skipSundays = input.frequency === "DAILY" && input.skipSundays;
   enforcePolicy({ givenPaise: input.requestedAmount, collectPaise: input.totalToCollect, feePaise: processingFee, instalments, frequency: input.frequency, skipSundays, termDays });
   return prisma.$transaction(async (tx) => {
@@ -59,8 +64,24 @@ export async function createApplication(actor: Actor, input: z.infer<typeof loan
         purpose: input.purpose, createdById: actor.user.id,
       },
     });
-    await audit(actor, { action: "LOAN_APPLICATION_CREATE", entityType: "Loan", entityId: loan.id, newValues: { ...input, processingFee } }, tx);
+    await audit(actor, { action: "LOAN_APPLICATION_CREATE", entityType: "Loan", entityId: loan.id, newValues: { ...input, processingFee, attachments: attachments.length } }, tx);
+    // Same transaction: if a file is rejected, no half-saved application is left behind.
+    for (const f of attachments) await saveDocument(actor, f, { type: "LOAN_ATTACHMENT", loanId: loan.id }, tx);
     return { id: loan.id, loanNo: loan.loanNo };
+  });
+}
+
+/** Staff add one more file (photo / PDF / video / audio) to a loan they can see, e.g. during review. */
+export async function addLoanAttachment(actor: Actor, loanId: string, file: File | undefined) {
+  if (actor.user.role === "CUSTOMER") throw forbidden();
+  if (!file) throw badRequest("Choose a file / फ़ाइल चुनें");
+  const loan = await scopedLoan(actor.user, loanId);
+  if (["CLOSED", "WRITTEN_OFF", "REJECTED"].includes(loan.status)) throw badRequest("This loan is closed / यह लोन बंद है");
+  const count = await prisma.document.count({ where: { loanId, type: "LOAN_ATTACHMENT", deletedAt: null } });
+  if (count >= 10) throw badRequest("Up to 10 additional documents per loan / प्रति लोन अधिकतम 10");
+  return prisma.$transaction(async (tx) => {
+    const doc = await saveDocument(actor, file, { type: "LOAN_ATTACHMENT", loanId }, tx);
+    return { id: doc.id };
   });
 }
 
@@ -70,20 +91,29 @@ function enforcePolicy(i: Parameters<typeof policyViolations>[0]) {
   if (v.length) throw badRequest(v.join(" · "));
 }
 
-/** Moves a draft to SUBMITTED, or to KYC_PENDING when required KYC is missing. */
-export async function submitApplication(actor: Actor, loanId: string) {
-  if (actor.user.role === "CUSTOMER") throw forbidden();
-  const loan = await scopedLoan(actor.user, loanId);
-  if (!["DRAFT", "KYC_PENDING"].includes(loan.status)) throw badRequest("Only draft applications can be submitted");
+/** Required KYC the customer still lacks (documents not made optional by admin, Aadhaar and bank numbers). */
+async function missingKyc(customerId: string): Promise<string[]> {
   const [docs, customer] = await Promise.all([
-    prisma.document.findMany({ where: { customerId: loan.customerId, deletedAt: null }, select: { type: true } }),
-    prisma.customer.findUniqueOrThrow({ where: { id: loan.customerId }, select: { aadhaarEnc: true, bankAccountEnc: true, aadhaarBothSides: true, kycOptional: true } }),
+    prisma.document.findMany({ where: { customerId, deletedAt: null }, select: { type: true } }),
+    prisma.customer.findUniqueOrThrow({ where: { id: customerId }, select: { aadhaarEnc: true, bankAccountEnc: true, aadhaarBothSides: true, kycOptional: true } }),
   ]);
   const have = new Set(docs.map((d) => d.type));
   const missing: string[] = REQUIRED_KYC.filter((t) => !have.has(t) && !customer.kycOptional.includes(t) && !(t === "AADHAAR_BACK" && customer.aadhaarBothSides));
   if (!customer.aadhaarEnc) missing.push("AADHAAR_NUMBER");
   if (!customer.bankAccountEnc) missing.push("BANK_ACCOUNT");
-  const status: LoanStatus = missing.length ? "KYC_PENDING" : "SUBMITTED";
+  return missing;
+}
+
+/**
+ * Moves a draft to SUBMITTED. When required KYC is missing, a collector's draft goes to KYC_PENDING;
+ * an admin's goes through anyway (owner decision, Dec 2026) and what was missing is audited.
+ */
+export async function submitApplication(actor: Actor, loanId: string) {
+  if (actor.user.role === "CUSTOMER") throw forbidden();
+  const loan = await scopedLoan(actor.user, loanId);
+  if (!["DRAFT", "KYC_PENDING"].includes(loan.status)) throw badRequest("Only draft applications can be submitted");
+  const missing = await missingKyc(loan.customerId);
+  const status: LoanStatus = missing.length && actor.user.role !== "ADMIN" ? "KYC_PENDING" : "SUBMITTED";
   await prisma.$transaction(async (tx) => {
     await tx.loan.update({ where: { id: loanId }, data: { status, submittedAt: status === "SUBMITTED" ? new Date() : null } });
     await audit(actor, { action: "LOAN_SUBMIT", entityType: "Loan", entityId: loanId, oldValues: { status: loan.status }, newValues: { status, missing } }, tx);
@@ -91,10 +121,33 @@ export async function submitApplication(actor: Actor, loanId: string) {
   return { status, missing };
 }
 
+/**
+ * Checks the date the money was given (today or earlier) and the first collection date. For one-time
+ * loans the repayment date fixes the term, so the disclosed APR is kept in step with it.
+ */
+function checkDates(terms: TermsInput, givenOn: string, firstDueDate: string) {
+  if (givenOn > istDateKey()) throw badRequest("Date given cannot be in the future / पैसे देने की तारीख भविष्य की नहीं हो सकती");
+  if (firstDueDate <= givenOn) throw badRequest("First collection date must be after the date given / वसूली की तारीख पैसे देने के बाद की हो");
+  const firstDue = istDayStart(firstDueDate);
+  if (terms.frequency !== "ONE_TIME") return { firstDue, term: {} };
+  const days = Math.round((firstDue.getTime() - istDayStart(givenOn).getTime()) / 86_400_000);
+  const max = LOAN_POLICY.oneTimeDays.max;
+  if (days > max) throw badRequest(`Repayment date must be within ${max} days of disbursement / वापसी तिथि ${max} दिन के अंदर हो`);
+  return { firstDue, term: { termDays: days, aprBps: computeAprBps({ ...terms, termDays: days }) } };
+}
+
+/** The part taken from collections cannot exceed the amount handed over or what is actually available. */
+async function checkMoneySource(fromCollections: number, net: number, db: Db = prisma) {
+  if (fromCollections > net) throw badRequest("Amount from collections is more than the amount given / वसूली से ली राशि दी गई राशि से अधिक है");
+  if (fromCollections === 0) return;
+  const available = await availableFromCollections(db);
+  if (fromCollections > available) throw badRequest(`Only ₹${(available / 100).toFixed(2)} is available from collections / वसूली में केवल ₹${(available / 100).toFixed(2)} उपलब्ध है`);
+}
+
 export async function decideApplication(actor: Actor, loanId: string, input: z.infer<typeof decisionSchema>) {
   if (actor.user.role !== "ADMIN") throw forbidden();
   const loan = await scopedLoan(actor.user, loanId);
-  if (loan.status !== "SUBMITTED") throw badRequest("Only submitted applications can be decided / केवल जमा आवेदन");
+  if (!["SUBMITTED", "KYC_PENDING"].includes(loan.status)) throw badRequest("Only submitted applications can be decided / केवल जमा आवेदन");
 
   if (input.decision === "REJECT") {
     await prisma.$transaction(async (tx) => {
@@ -107,10 +160,10 @@ export async function decideApplication(actor: Actor, loanId: string, input: z.i
     return { status: "REJECTED" };
   }
 
-  const c = input.checklist;
-  if (!(c.kyc && c.affordability && c.documents && c.fraud)) {
-    throw badRequest("Complete all review checks before approval / स्वीकृति से पहले सभी जांच पूरी करें");
-  }
+  // Documents, checklist and remarks are optional for admin (owner decision, Dec 2026). The checklist is
+  // stored exactly as ticked, and any missing KYC goes into the audit log.
+  const c = { kyc: false, affordability: false, documents: false, fraud: false, ...input.checklist };
+  const missing = await missingKyc(loan.customerId);
   const t = input.terms;
   // Admin approval is bound by the same product policy as the collector's proposal.
   const policyInput = { givenPaise: t.principal, collectPaise: t.totalToCollect, feePaise: t.processingFee, instalments: t.instalmentCount, frequency: t.frequency, skipSundays: t.skipSundays, termDays: t.termDays ?? null };
@@ -118,60 +171,80 @@ export async function decideApplication(actor: Actor, loanId: string, input: z.i
   const terms: TermsInput = toTerms(policyInput);
   const computed = computeTerms(terms);
   if (computed.instalmentPaise <= 0) throw badRequest("Instalment amount too small");
+  if (!input.givenOn !== !input.firstDueDate) throw badRequest("Give both dates / दोनों तारीख भरें");
+  const dates = input.givenOn && input.firstDueDate ? checkDates(terms, input.givenOn, input.firstDueDate) : null;
+  await checkMoneySource(input.fromCollections ?? 0, terms.principalPaise - terms.processingFeePaise);
   const aprBps = computeAprBps(terms);
   const data = {
-    status: "APPROVED", decisionReason: input.reason, decidedById: actor.user.id, decidedAt: new Date(),
+    status: "APPROVED", decisionReason: input.reason ?? null, submittedAt: loan.submittedAt ?? new Date(), decidedById: actor.user.id, decidedAt: new Date(),
     reviewChecklist: JSON.stringify(c),
     principalPaise: terms.principalPaise, interestRateBps: flatRateBps(terms.principalPaise, terms.totalInterestPaise), processingFeePaise: terms.processingFeePaise,
     frequency: terms.frequency, skipSundays: terms.skipSundays, termDays: terms.termDays ?? null,
     instalmentCount: terms.instalmentCount, instalmentPaise: computed.instalmentPaise,
     totalInterestPaise: computed.totalInterestPaise, totalPayablePaise: computed.totalPayablePaise, aprBps,
+    // Carried into the disbursement form; the money counts as given only once that is recorded with proof.
+    givenOn: input.givenOn ? istDayStart(input.givenOn) : null, firstDueDate: dates?.firstDue ?? null, fromCollectionsPaise: input.fromCollections ?? null,
+    ...dates?.term,
   };
   await prisma.$transaction(async (tx) => {
     await tx.loan.update({ where: { id: loanId }, data });
-    await audit(actor, { action: "LOAN_APPROVE", entityType: "Loan", entityId: loanId, oldValues: { status: loan.status }, newValues: data }, tx);
+    await audit(actor, { action: "LOAN_APPROVE", entityType: "Loan", entityId: loanId, oldValues: { status: loan.status }, newValues: { ...data, missingKyc: missing } }, tx);
   });
-  return { status: "APPROVED", ...computed, aprBps };
+  return { status: "APPROVED", ...computed, aprBps: data.aprBps };
 }
 
-export async function disburseLoan(actor: Actor, loanId: string, input: z.infer<typeof disburseSchema>, proof: File | undefined) {
+export async function disburseLoan(actor: Actor, loanId: string, input: z.infer<typeof disburseSchema>, proofs: File[]) {
   if (actor.user.role !== "ADMIN") throw forbidden();
-  if (!proof) throw badRequest("Upload disbursement proof / भुगतान प्रमाण अपलोड करें");
+  if (!proofs.length) throw badRequest("Upload disbursement proof / भुगतान प्रमाण अपलोड करें");
+  if (proofs.length > MAX_DISBURSEMENT_PARTS) throw badRequest(`Up to ${MAX_DISBURSEMENT_PARTS} proof files / अधिकतम ${MAX_DISBURSEMENT_PARTS} फ़ाइलें`);
   const loan = await scopedLoan(actor.user, loanId);
   if (loan.status !== "APPROVED") throw badRequest("Only approved loans can be disbursed");
   const terms = termsOf(loan);
   if (!terms) throw badRequest("Loan terms missing");
   const net = terms.principalPaise - terms.processingFeePaise;
-  if (input.amount !== net) throw badRequest(`Disbursed amount must equal principal minus processing fee (₹${(net / 100).toFixed(2)})`);
-  const account = await prisma.companyAccount.findFirst({ where: { id: input.companyAccountId, active: true } });
-  if (!account) throw badRequest("Select an active company account (personal accounts not allowed)");
-  const today = istDateKey();
-  if (input.disbursedOn > today) throw badRequest("Disbursement date cannot be in the future");
-  if (input.firstDueDate <= input.disbursedOn) throw badRequest("First due date must be after disbursement date");
-
-  const firstDue = istDayStart(input.firstDueDate);
-  // One-time loans: the repayment date chosen here fixes the term; keep the disclosed APR in step with it.
-  const oneTime = terms.frequency === "ONE_TIME"
-    ? (() => {
-        const days = Math.round((firstDue.getTime() - istDayStart(input.disbursedOn).getTime()) / 86_400_000);
-        const max = LOAN_POLICY.oneTimeDays.max;
-        if (days > max) throw badRequest(`Repayment date must be within ${max} days of disbursement / वापसी तिथि ${max} दिन के अंदर हो`);
-        return { termDays: days, aprBps: computeAprBps({ ...terms, termDays: days }) };
-      })()
-    : {};
+  const { parts } = input;
+  if (parts.reduce((s, p) => s + p.amount, 0) !== net) throw badRequest(`Disbursed amount must equal principal minus processing fee (₹${(net / 100).toFixed(2)}) / कुल जारी राशि ₹${(net / 100).toFixed(2)} होनी चाहिए`);
+  if (new Set(parts.map((p) => p.reference)).size !== parts.length) throw badRequest("Each payment needs its own UTR / reference / हर भुगतान का UTR अलग होना चाहिए");
+  const accountIds = [...new Set(parts.map((p) => p.companyAccountId))];
+  if ((await prisma.companyAccount.count({ where: { id: { in: accountIds }, active: true } })) !== accountIds.length) throw badRequest("Select an active company account (personal accounts not allowed)");
+  const { firstDue, term } = checkDates(terms, input.disbursedOn, input.firstDueDate);
+  const fromCollectionsPaise = input.fromCollections ?? 0;
   const schedule = buildSchedule(terms, firstDue);
   await prisma.$transaction(async (tx) => {
+    // One disbursement at a time, so two loans cannot both use the same collected money.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('loan-money-source'))`;
+    await checkMoneySource(fromCollectionsPaise, net, tx);
     await tx.instalment.createMany({ data: schedule.map((s) => ({ ...s, loanId })) });
     const data = {
-      status: "DISBURSED", disbursedAt: istDayStart(input.disbursedOn), disbursedAmountPaise: input.amount,
-      disbursementMode: input.mode, disbursementRef: input.reference, companyAccountId: account.id,
-      disbursedById: actor.user.id, firstDueDate: firstDue, ...oneTime,
+      status: "DISBURSED", disbursedAt: istDayStart(input.disbursedOn), disbursedAmountPaise: net,
+      disbursementMode: parts[0].mode, disbursementRef: parts[0].reference, companyAccountId: parts[0].companyAccountId,
+      disbursedById: actor.user.id, firstDueDate: firstDue,
+      givenOn: istDayStart(input.disbursedOn), fromCollectionsPaise, ...term,
     };
     await tx.loan.update({ where: { id: loanId }, data });
-    await saveDocument(actor, proof, { type: "DISBURSEMENT_PROOF", loanId }, tx);
-    await audit(actor, { action: "LOAN_DISBURSE", entityType: "Loan", entityId: loanId, oldValues: { status: loan.status }, newValues: { ...data, instalments: schedule.length } }, tx);
+    const partRows = parts.map((p, i) => ({ seq: i + 1, amountPaise: p.amount, mode: p.mode, reference: p.reference, companyAccountId: p.companyAccountId }));
+    await tx.disbursementPart.createMany({ data: partRows.map((p) => ({ ...p, loanId })) });
+    for (const proof of proofs) await saveDocument(actor, proof, { type: "DISBURSEMENT_PROOF", loanId }, tx);
+    await audit(actor, { action: "LOAN_DISBURSE", entityType: "Loan", entityId: loanId, oldValues: { status: loan.status }, newValues: { ...data, parts: partRows, instalments: schedule.length } }, tx);
   });
   return { status: "DISBURSED", instalments: schedule.length };
+}
+
+/** Commission paid to the collector for one loan. Never part of the customer's balance; admin only. */
+export async function setCommission(actor: Actor, loanId: string, commissionPaise: number) {
+  if (actor.user.role !== "ADMIN") throw forbidden();
+  await scopedLoan(actor.user, loanId);
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Loan" WHERE id = ${loanId} FOR UPDATE`; // so the audited old value is the real one
+    const loan = await tx.loan.findUniqueOrThrow({ where: { id: loanId }, select: { disbursedAt: true, principalPaise: true, commissionPaise: true, collectorId: true } });
+    if (!loan.disbursedAt) throw badRequest("Add commission after the loan money is given / कमीशन लोन का पैसा देने के बाद जोड़ें");
+    if (commissionPaise > (loan.principalPaise ?? 0)) throw badRequest("Commission cannot be more than the loan amount / कमीशन लोन राशि से ज़्यादा नहीं हो सकता");
+    if (commissionPaise !== loan.commissionPaise) {
+      await tx.loan.update({ where: { id: loanId }, data: { commissionPaise } });
+      await audit(actor, { action: "LOAN_COMMISSION_SET", entityType: "Loan", entityId: loanId, oldValues: { commissionPaise: loan.commissionPaise }, newValues: { commissionPaise, collectorId: loan.collectorId } }, tx);
+    }
+    return { commissionPaise };
+  });
 }
 
 export async function writeOffLoan(actor: Actor, loanId: string, reason: string) {
@@ -245,6 +318,7 @@ export async function getLoanDetail(user: SessionUser, id: string) {
       customer: { select: { id: true, name: true, customerNo: true, mobile: true, address: true } },
       collector: { select: { id: true, name: true, mobile: true } },
       companyAccount: { select: { label: true, accountMasked: true } },
+      disbursementParts: { orderBy: { seq: "asc" }, select: { seq: true, amountPaise: true, mode: true, reference: true, companyAccount: { select: { label: true, accountMasked: true } } } },
       instalments: { orderBy: { seq: "asc" } },
       payments: {
         orderBy: [{ paidOn: "desc" }, { createdAt: "desc" }],
@@ -262,6 +336,9 @@ export async function getLoanDetail(user: SessionUser, id: string) {
     // Review notes & income are internal; customers don't see them.
     reviewChecklist: user.role === "ADMIN" ? (reviewChecklist ? JSON.parse(reviewChecklist) : null) : null,
     monthlyIncomePaise: user.role === "CUSTOMER" ? null : monthlyIncomePaise,
+    disbursementParts: user.role === "CUSTOMER" ? [] : rest.disbursementParts,
+    fromCollectionsPaise: user.role === "ADMIN" ? rest.fromCollectionsPaise : null, // owner's own finances
+    commissionPaise: user.role === "ADMIN" ? rest.commissionPaise : null,
     aprBps: user.role === "CUSTOMER" ? null : rest.aprBps, // not shown to customers (owner decision)
     ledger,
     terms: termsOf(loan),

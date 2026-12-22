@@ -69,7 +69,8 @@ export function run(cmd, args, opts = {}) {
   return r.status ?? 1;
 }
 
-export const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+/** Date-time folder name, to the second, so two backups in one minute never share a folder. */
+export const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
 
 export async function portInUse(port) {
   const net = await import("node:net");

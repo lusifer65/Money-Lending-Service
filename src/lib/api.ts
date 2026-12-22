@@ -145,16 +145,20 @@ export async function readJson<T>(req: NextRequest, schema: ZodType<T>): Promise
 
 const MAX_FORM_BYTES = 12 * 1024 * 1024;
 
-/** Parses multipart form data; returns plain fields + files. */
-export async function readForm(req: NextRequest) {
+/**
+ * Parses multipart form data; returns plain fields + files (`files` = last file per name,
+ * `fileLists` = every file per name, for multi-file inputs). `maxBytes` caps the whole request.
+ */
+export async function readForm(req: NextRequest, { maxBytes = MAX_FORM_BYTES }: { maxBytes?: number } = {}) {
   const len = Number(req.headers.get("content-length") ?? 0);
-  if (len > MAX_FORM_BYTES) throw new ApiError(413, "Upload too large (max 5 MB per file)");
+  if (len > maxBytes) throw new ApiError(413, `Upload too large (max ${Math.round(maxBytes / 1024 / 1024)} MB in total) / अपलोड बहुत बड़ा है`);
   const form = await req.formData();
   const fields: Record<string, string> = {};
   const files: Record<string, File> = {};
+  const fileLists: Record<string, File[]> = {};
   for (const [k, v] of form.entries()) {
     if (typeof v === "string") fields[k] = v;
-    else if (v.size > 0) files[k] = v;
+    else if (v.size > 0) { files[k] = v; (fileLists[k] ??= []).push(v); }
   }
-  return { fields, files };
+  return { fields, files, fileLists };
 }

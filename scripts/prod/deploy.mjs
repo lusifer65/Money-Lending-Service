@@ -17,7 +17,7 @@ if (path.resolve(src) === path.resolve(P.app)) { console.error("Run this from th
 
 console.log(`Copying code to ${P.app} …`);
 const rc = run("robocopy", [src, P.app, "/MIR", "/NFL", "/NDL", "/NJH", "/NJS", "/NP",
-  "/XD", ".git", ".next", "storage", ".claude", "test-results",
+  "/XD", ".git", ".next", "storage", ".claude", "test-results", "backups",
   "/XF", ".env", ".env.local", ".env.development*", ".env.production*", ".env.test*"]);
 if (rc >= 8) { console.error(`Copy failed (robocopy code ${rc})`); process.exit(1); }
 

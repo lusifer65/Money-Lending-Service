@@ -11,7 +11,9 @@ stateDiagram-v2
     DRAFT --> KYC_PENDING: submit, KYC missing
     DRAFT --> SUBMITTED: submit, KYC complete
     KYC_PENDING --> SUBMITTED: submit again after uploading
-    SUBMITTED --> APPROVED: admin approves (checklist + reason + terms within policy)
+    KYC_PENDING --> APPROVED: admin approves without KYC
+    KYC_PENDING --> REJECTED: admin rejects (reason)
+    SUBMITTED --> APPROVED: admin approves (terms within policy)
     SUBMITTED --> REJECTED: admin rejects (reason)
     APPROVED --> DISBURSED: admin records disbursement + proof
     DISBURSED --> ACTIVE: first payment
@@ -68,34 +70,40 @@ sequenceDiagram
    - `createCustomer()` (`services/customers.ts`) validates (`customerCreateSchema`), encrypts Aadhaar/PAN/bank
      (`crypto.ts`), stores `aadhaarHash` to block duplicates, creates the customer's login user (no password until they set one),
      assigns the collector, and writes `CUSTOMER_CREATE` to the audit log, all in one transaction.
+   - Collectors must fill mobile, address and occupation. Admin needs only name and age, and may add the rest later
+     (**Add missing details** on the customer page); the login is created once a mobile number is added.
 2. **Upload KYC documents** (`DocumentUploader` → `POST /api/documents`): photo, Aadhaar, address proof are
    required (`REQUIRED_KYC` in `constants.ts`). Files are type-checked, encrypted, and stored under a random
    name in `storage/uploads` (`storage.ts`).
 3. **New loan** (`LoanApplicationForm` → `POST /api/loans` → `createApplication()`):
    - Collector picks how the customer repays: **Daily** (number of days, optional "no Sundays"),
-     **Weekly** (number of weeks, up to 52) or **One time** (whole amount after N days, up to 365).
-   - Then **amount given**, **amount to collect**, processing fee (defaults to 1%, may be set from 0.5% up to 2%), purpose.
-   - The form previews: interest = collect − given; per day / per week = collect ÷ instalments (one time: the
+     **Weekly** (number of weeks, up to 52), **Custom** (every 2–90 days within a total number of days) or **One time** (whole amount after N days, up to 365).
+   - Then **amount given**, **amount to collect**, processing fee (defaults to 1%, may be set from 0.5% up to 2%, never above ₹1,000), purpose.
+   - The form previews: what the customer repays each time = collect ÷ instalments, and per day (one time: the
      full amount on one date); customer receives = given − fee.
    - Stored as `requestedFrequency`, `requestedInstalments` (1 for one time) and `requestedTermDays` (one time only).
    - Server re-checks everything against `src/lib/policy.ts` and stores it as a **proposal**
      (`requestedTotalPaise`, `requestedProcessingFeePaise`, …). One open loan per customer.
 4. **Submit** (`POST /api/loans/[id]/submit`): missing KYC → `KYC_PENDING` with the list of what's missing;
-   otherwise `SUBMITTED`.
+   otherwise `SUBMITTED`. When admin submits, it is always `SUBMITTED`.
 
 ## 4. Approval and disbursement (admin)
 
 1. **Approve / reject** (`DecisionForm` in `forms/AdminLoanForms.tsx` → `POST /api/loans/[id]/decision`):
-   - All 4 checklist items (KYC, affordability, documents, fraud) must be ticked and a reason given.
+   - Documents, the 4 checklist items and remarks are optional for admin; a reason is needed only to reject.
+     The checklist is stored as ticked and missing KYC is written to the audit log.
    - Terms start from the collector's proposal (frequency included; admin may change it); the form shows
      policy problems live and disables Approve. Approved terms keep `frequency` and, for one time, `termDays`.
    - `decideApplication()` enforces the policy again, computes total payable, instalment and APR
      (`loan-calc.ts`), and records who approved, when, and why.
+   - The form also asks **when the money was given** (today or earlier), **when collection starts**, and **where the
+     money came from** (own money, or partly from collections). These prefill the disbursement form.
 2. **Disburse** (`DisburseForm` → `POST /api/loans/[id]/disburse` → `disburseLoan()`):
    - Amount must equal **sanctioned − processing fee**, paid from an active **company** account
-     (never a personal one), with a unique reference and a proof upload.
+     (never a personal one), with a unique reference and a proof upload. It can be split over up to 5 payments
+     (`DisbursementPart`), each with its own account, mode and reference.
    - Creates the instalment schedule from the first due date (`buildSchedule`), sets `DISBURSED`:
-     daily = every day (Sundays skipped if chosen), weekly = every 7 days, one time = a single instalment.
+     daily = every day (Sundays skipped if chosen), weekly = every 7 days, custom = every `termDays` days, one time = a single instalment.
      For one time the first due date is the repayment date (suggested: disbursement + agreed days); it fixes
      `termDays` and the APR is recomputed from it.
 

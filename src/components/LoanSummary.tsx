@@ -53,7 +53,7 @@ export function TermsCard({ loan, showApr = true }: { showApr?: boolean; loan: {
         <Row k={<T en="Total repayment" hi="कुल चुकौती" />} v={<b>{inr(loan.totalPayablePaise)}</b>} />
         {loan.frequency === "ONE_TIME"
           ? <Row k={<T en="Repayment" hi="वापसी" />} v={<><FrequencyText frequency={loan.frequency} /> · {inr(loan.instalmentPaise)}{!loan.firstDueDate && loan.termDays ? <> · <T en={`after ${loan.termDays} days`} hi={`${loan.termDays} दिन बाद`} /></> : null}</>} />
-          : <Row k={<T en="Instalments" hi="किस्तें" />} v={<>{loan.instalmentCount} × {inr(loan.instalmentPaise)} <FrequencyText frequency={loan.frequency} lower />{loan.skipSundays && <> (<T en="no Sundays" hi="रविवार छोड़कर" />)</>}</>} />}
+          : <Row k={<T en="Instalments" hi="किस्तें" />} v={<>{loan.instalmentCount} × {inr(loan.instalmentPaise)} <FrequencyText frequency={loan.frequency} days={loan.termDays} lower />{loan.skipSundays && <> (<T en="no Sundays" hi="रविवार छोड़कर" />)</>}</>} />}
         {loan.disbursedAt && <Row k={<T en="Disbursed" hi="जारी" />} v={<>{inr(loan.disbursedAmountPaise)} · {fmtDate(loan.disbursedAt)}</>} />}
         {loan.firstDueDate && <Row k={loan.frequency === "ONE_TIME" ? <T en="Repay by" hi="वापसी की तिथि" /> : <T en="First due date" hi="पहली किस्त" />} v={fmtDate(loan.firstDueDate)} />}
       </dl>

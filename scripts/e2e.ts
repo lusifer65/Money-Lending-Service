@@ -33,7 +33,7 @@ class Client {
     }
     const ct = res.headers.get("content-type") ?? "";
     const data = ct.includes("json") ? await res.json() : await res.text();
-    return { status: res.status, data: data as any };
+    return { status: res.status, data: data as any, headers: res.headers };
   }
   get = (p: string) => this.req("GET", p);
   post = (p: string, b?: unknown) => this.req("POST", p, b ?? {});
@@ -185,9 +185,40 @@ async function main() {
   check("collect amount above 2× given → 400", (await colA.post("/api/loans", { ...appBase, totalToCollect: 20001 })).status === 400);
   check("fee waived below 0.5% → 400", (await colA.post("/api/loans", { ...appBase, totalToCollect: 12000, processingFee: 49.99 })).status === 400);
   check("fee above 2% → 400", (await colA.post("/api/loans", { ...appBase, totalToCollect: 12000, processingFee: 200.01 })).status === 400);
-  const la = await colA.post("/api/loans", { customerId, requestedAmount: 10000, totalToCollect: 12000, requestedInstalments: 50, skipSundays: false, purpose: "Sewing machine" });
-  check("collector A creates application", la.status === 200, la.data);
+  {
+    const big = { ...appBase, requestedAmount: 80000, totalToCollect: 90000 }; // 2% would be ₹1,600
+    const over = await colA.post("/api/loans", { ...big, processingFee: 1000.01 });
+    check("fee above ₹1,000 → 400 even within 2%", over.status === 400 && JSON.stringify(over.data).includes("1,000"), over.data);
+    const { processingFeeBounds } = await import("../src/lib/policy");
+    const b80 = processingFeeBounds(8_000_000), b500 = processingFeeBounds(50_000_000);
+    check("fee limits: ₹80,000 → ₹400–₹1,000 (default ₹800); ₹5,00,000 → ₹1,000", b80.minPaise === 40_000 && b80.maxPaise === 100_000 && b80.defaultPaise === 80_000 && [b500.minPaise, b500.defaultPaise, b500.maxPaise].every((x) => x === 100_000));
+  }
+  // Application with "Additional document" files (video + audio), sent as multipart.
+  const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.alloc(64, 1)]);
+  const MP3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(64, 2)]);
+  const appForm = (files: [Buffer, string, string][]) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ customerId, requestedAmount: "10000", totalToCollect: "12000", requestedInstalments: "50", skipSundays: "false", purpose: "Sewing machine" })) fd.set(k, v);
+    for (const [buf, name, type] of files) fd.append("attachment", new File([new Uint8Array(buf)], name, { type }));
+    return fd;
+  };
+  const loansBefore = await prisma.loan.count({ where: { customerId } });
+  check("application with a non-media file is refused → 415", (await colA.req("POST", "/api/loans", appForm([[Buffer.from("MZ not a video"), "x.exe", "video/mp4"]]))).status === 415);
+  check("…and no half-saved application is left", (await prisma.loan.count({ where: { customerId } })) === loansBefore);
+  check("more than 3 additional documents → 400", (await colA.req("POST", "/api/loans", appForm([[PNG, "a.png", "image/png"], [PNG, "b.png", "image/png"], [PNG, "c.png", "image/png"], [PNG, "d.png", "image/png"]]))).status === 400);
+  const la = await colA.req("POST", "/api/loans", appForm([[MP4, "shop-visit.mp4", "video/mp4"], [MP3, "customer-voice.mp3", "audio/mpeg"]]));
+  check("collector A creates application with a video and an audio file", la.status === 200, la.data);
   const loanId = la.data.id as string;
+  const atts = await prisma.document.findMany({ where: { loanId, type: "LOAN_ATTACHMENT" }, select: { mimeType: true } });
+  check("attachments stored as video/mp4 and audio/mpeg", atts.length === 2 && atts.some((d) => d.mimeType === "video/mp4") && atts.some((d) => d.mimeType === "audio/mpeg"), atts);
+  const pdfForm = new FormData(); pdfForm.set("file", new File([Buffer.from("%PDF-1.4 demo")], "quote.pdf", { type: "application/pdf" }));
+  check("admin adds a PDF to the loan later", (await admin.req("POST", `/api/loans/${loanId}/attachments`, pdfForm)).status === 200);
+  const otherForm = new FormData(); otherForm.set("file", new File([PNG], "x.png", { type: "image/png" }));
+  check("other collector cannot add to this loan → 404", (await colB.req("POST", `/api/loans/${loanId}/attachments`, otherForm)).status === 404);
+  const colADocs = (await colA.get(`/api/documents?loanId=${loanId}`)).data.documents ?? [];
+  check("collector can open the loan's attachments", colADocs.filter((d: any) => d.type === "LOAN_ATTACHMENT" && d.url).length === 3, colADocs);
+  const vid = colADocs.find((d: any) => d.mimeType === "video/mp4");
+  if (vid) { const r = await colA.req("GET", vid.url); check("video is served with its type", r.status === 200 && r.headers.get("content-type") === "video/mp4"); }
   {
     const db = new PrismaClient();
     const row = await db.loan.findUnique({ where: { id: loanId }, select: { requestedTotalPaise: true, requestedProcessingFeePaise: true, monthlyIncomePaise: true } });
@@ -203,7 +234,35 @@ async function main() {
   check("collector cannot approve → 403", (await colA.post(`/api/loans/${loanId}/decision`, { decision: "APPROVE", reason: "ok ok", checklist: allChecks, terms })).status === 403);
   check("admin approval outside policy (fee above 2%) → 400", (await admin.post(`/api/loans/${loanId}/decision`, { decision: "APPROVE", reason: "ok ok", checklist: allChecks, terms: { ...terms, processingFee: 200.01 } })).status === 400);
   check("admin approval outside policy (interest > 100%) → 400", (await admin.post(`/api/loans/${loanId}/decision`, { decision: "APPROVE", reason: "ok ok", checklist: allChecks, terms: { ...terms, totalToCollect: 20001 } })).status === 400);
-  check("approval without full checklist → 400", (await admin.post(`/api/loans/${loanId}/decision`, { decision: "APPROVE", reason: "ok ok", checklist: { ...allChecks, fraud: false }, terms })).status === 400);
+
+  // Owner decision: admin needs only name + age for a customer, and can approve without documents, checklist or remarks.
+  const min = await admin.post("/api/customers", { name: "Name Age Only", age: 30, mobile: "", address: "", occupation: "", pincode: "", collectorId: "" });
+  check("admin creates a customer with only name and age", min.status === 200, min.data);
+  check("…age is still required → 400", (await admin.post("/api/customers", { name: "No Age" })).status === 400);
+  check("…a second one without a mobile is fine too", (await admin.post("/api/customers", { name: "Name Age Two", age: 31 })).status === 200);
+  check("collector still needs mobile, address and occupation → 400", (await colA.post("/api/customers", { name: "Name Age Only", age: 30 })).status === 400);
+  check("customer without a collector is hidden from collectors → 404", (await colA.get(`/api/customers/${min.data.id}`)).status === 404);
+  check("setup code needs a mobile number first → 400", (await admin.post(`/api/customers/${min.data.id}/login-setup`)).status === 400);
+  const mLoan = await admin.post("/api/loans", { customerId: min.data.id, requestedAmount: 5000, totalToCollect: 6000, requestedInstalments: 30, skipSundays: false, purpose: "Stock" });
+  const mSub = await admin.post(`/api/loans/${mLoan.data.id}/submit`);
+  check("admin submits without documents → SUBMITTED", mSub.data.status === "SUBMITTED" && mSub.data.missing.length > 0, mSub.data);
+  const mTerms = { principal: 5000, totalToCollect: 6000, processingFee: 50, frequency: "DAILY", instalmentCount: 30, skipSundays: false };
+  check("rejecting still needs a reason → 400", (await admin.post(`/api/loans/${mLoan.data.id}/decision`, { decision: "REJECT", reason: "" })).status === 400);
+  const mAp = await admin.post(`/api/loans/${mLoan.data.id}/decision`, { decision: "APPROVE", reason: "", checklist: {}, terms: mTerms });
+  check("admin approves without documents, checklist or remarks", mAp.status === 200 && mAp.data.status === "APPROVED", mAp.data);
+  const mAudit = await prisma.auditLog.findFirst({ where: { action: "LOAN_APPROVE", entityId: mLoan.data.id } });
+  check("…and the audit log records what was missing", JSON.stringify(mAudit).includes("missingKyc") && JSON.stringify(mAudit).includes("AADHAAR_NUMBER"));
+  const mMobile = mobile();
+  check("adding a mobile later creates the customer login", (await admin.req("PATCH", `/api/customers/${min.data.id}`, { mobile: mMobile })).status === 200
+    && (await prisma.user.findUnique({ where: { mobile: mMobile } }))?.customerId === min.data.id
+    && (await admin.post(`/api/customers/${min.data.id}/login-setup`)).status === 200);
+  check("admin assigns a collector later", (await admin.post(`/api/customers/${min.data.id}/assign`, { collectorId: ca.data.id })).status === 200 && (await colA.get(`/api/customers/${min.data.id}`)).status === 200);
+  const pend = await colA.post("/api/customers", { name: "KYC Pending", mobile: mobile(), address: "Lane 5", age: 30, occupation: "Tailor", pincode: "302001", district: "Jaipur", state: "Rajasthan" });
+  const pLoan = await colA.post("/api/loans", { customerId: pend.data.id, requestedAmount: 5000, totalToCollect: 6000, requestedInstalments: 30, skipSundays: false, purpose: "Stock" });
+  check("collector's application without documents → KYC_PENDING", (await colA.post(`/api/loans/${pLoan.data.id}/submit`)).data.status === "KYC_PENDING");
+  check("collector cannot approve it → 403", (await colA.post(`/api/loans/${pLoan.data.id}/decision`, { decision: "APPROVE", checklist: {}, terms: mTerms })).status === 403);
+  check("admin approves it straight from KYC Pending", (await admin.post(`/api/loans/${pLoan.data.id}/decision`, { decision: "APPROVE", checklist: {}, terms: mTerms })).data.status === "APPROVED");
+
   const ap = await admin.post(`/api/loans/${loanId}/decision`, { decision: "APPROVE", reason: "All checks passed", checklist: allChecks, terms });
   check("admin approves; total payable ₹12,000, instalment ₹240", ap.status === 200 && ap.data.totalPayablePaise === 1_200_000 && ap.data.instalmentPaise === 24_000, ap.data);
   check("APR disclosed (> flat rate)", ap.data.aprBps > 2000, ap.data.aprBps);
@@ -216,6 +275,36 @@ async function main() {
   check("disburse without proof → 400", (await admin.req("POST", `/api/loans/${loanId}/disburse`, payForm({ ...dfBase, amount: "9900" }))).status === 400);
   const ds = await admin.req("POST", `/api/loans/${loanId}/disburse`, payForm({ ...dfBase, amount: "9900" }, true));
   check("admin disburses ₹9,900 with proof", ds.status === 200 && ds.data.instalments === 50, ds.data);
+
+  check("single payment stored as one part", (await prisma.disbursementPart.count({ where: { loanId } })) === 1);
+  {
+    // Paid from two company accounts.
+    const acc2 = accounts.find((a: any) => a.active && a.id !== acc.id);
+    const c2 = await admin.post("/api/customers", { name: "Two Accounts", age: 33 });
+    const l2 = await admin.post("/api/loans", { customerId: c2.data.id, requestedAmount: 5000, totalToCollect: 6000, requestedInstalments: 30, skipSundays: false, purpose: "Stock" });
+    await admin.post(`/api/loans/${l2.data.id}/submit`);
+    await admin.post(`/api/loans/${l2.data.id}/decision`, { decision: "APPROVE", terms: { principal: 5000, totalToCollect: 6000, processingFee: 50, frequency: "DAILY", instalmentCount: 30, skipSundays: false } });
+    const p1 = { amount: 3000, mode: "UPI", companyAccountId: acc.id, reference: `UTR${rnd(10)}` };
+    const p2 = { amount: 1950, mode: "BANK_TRANSFER", companyAccountId: acc2.id, reference: `UTR${rnd(10)}` };
+    const send = (parts: unknown, proofs = 2) => {
+      const fd = payForm({ parts: typeof parts === "string" ? parts : JSON.stringify(parts), disbursedOn: today(), firstDueDate: dayOffset(1) });
+      for (let i = 0; i < proofs; i++) fd.append("proof", new File([PNG], `proof${i}.png`, { type: "image/png" }));
+      return admin.req("POST", `/api/loans/${l2.data.id}/disburse`, fd);
+    };
+    check("two payments not adding up → 400", (await send([p1, { ...p2, amount: 1900 }])).status === 400);
+    check("same UTR on both payments → 400", (await send([p1, { ...p2, reference: p1.reference }])).status === 400);
+    check("negative part → 400", (await send([{ ...p1, amount: 5950 }, { ...p2, amount: -1000 }])).status === 400);
+    check("unknown account in one payment → 400", (await send([p1, { ...p2, companyAccountId: c2.data.id }])).status === 400);
+    check("broken payment list → 400", (await send("not json")).status === 400);
+    check("more than 5 proofs → 400", (await send([p1, p2], 6)).status === 400);
+    check("UTR already used on another loan → 409, nothing saved", (await send([p1, { ...p2, reference: dfBase.reference }])).status === 409
+      && (await prisma.disbursementPart.count({ where: { loanId: l2.data.id } })) === 0 && (await prisma.loan.findUnique({ where: { id: l2.data.id } }))?.status === "APPROVED");
+    const two = await send([p1, p2]);
+    const saved = await prisma.disbursementPart.findMany({ where: { loanId: l2.data.id }, orderBy: { seq: "asc" } });
+    check("disbursed from two accounts: ₹3,000 + ₹1,950", two.status === 200 && saved.length === 2 && saved[0].amountPaise === 300_000 && saved[1].amountPaise === 195_000 && saved[1].companyAccountId === acc2.id
+      && (await prisma.loan.findUnique({ where: { id: l2.data.id } }))?.disbursedAmountPaise === 495_000, two.data);
+    check("both proofs saved", (await prisma.document.count({ where: { loanId: l2.data.id, type: "DISBURSEMENT_PROOF" } })) === 2);
+  }
 
   console.log("\n— Weekly and one-time repayment");
   {
@@ -250,6 +339,66 @@ async function main() {
     const kDone = await prisma.loan.findUniqueOrThrow({ where: { id: kId }, include: { instalments: true } });
     check("one-time disbursed: 1 instalment of ₹6,000 due in 60 days", od.status === 200 && kDone.instalments.length === 1 && kDone.instalments[0].amountPaise === 600_000, od.data);
     check("term and APR follow the chosen repayment date (60 days)", kDone.termDays === 60 && kDone.aprBps !== kApproved.aprBps && (kDone.aprBps ?? 0) > 0, { termDays: kDone.termDays, apr: kDone.aprBps });
+  }
+
+  console.log("\n— Custom days, date given, money source, investment page");
+  {
+    const inv = async () => (await admin.get("/api/investment")).data;
+    check("collector cannot read investment figures → 403", (await colA.get("/api/investment")).status === 403);
+    const before = await inv();
+    const c1 = await admin.post("/api/customers", { name: "Custom Days", age: 40 });
+    const base = { customerId: c1.data.id, requestedAmount: 5000, totalToCollect: 6000, skipSundays: true, purpose: "Stock", frequency: "CUSTOM", requestedInstalments: 6 };
+    check("custom without days → 400", (await admin.post("/api/loans", base)).status === 400);
+    check("custom every 91 days → 400", (await admin.post("/api/loans", { ...base, termDays: 91 })).status === 400);
+    const cl = await admin.post("/api/loans", { ...base, termDays: 5 });
+    const cRow = await prisma.loan.findUnique({ where: { id: cl.data.id ?? "" } });
+    check("custom application stored: every 5 days, 6 instalments", cRow?.requestedFrequency === "CUSTOM" && cRow.requestedTermDays === 5 && cRow.requestedInstalments === 6 && !cRow.requestedSkipSundays, cl.data);
+    await admin.post(`/api/loans/${cl.data.id}/submit`);
+    const cTerms = { principal: 5000, totalToCollect: 6000, processingFee: 50, frequency: "CUSTOM", instalmentCount: 6, termDays: 5, skipSundays: false };
+    const decide = (x: object) => admin.post(`/api/loans/${cl.data.id}/decision`, { decision: "APPROVE", terms: cTerms, givenOn: dayOffset(-12), firstDueDate: dayOffset(-7), ...x });
+    check("custom approval without number of instalments → 400", (await decide({ terms: { ...cTerms, instalmentCount: "" } })).status === 400);
+    check("date given in the future → 400", (await decide({ givenOn: dayOffset(1), firstDueDate: dayOffset(5) })).status === 400);
+    check("collection start not after date given → 400", (await decide({ firstDueDate: dayOffset(-12) })).status === 400);
+    check("impossible date → 400", (await decide({ givenOn: "2026-02-31" })).status === 400);
+    check("more from collections than available → 400", (await decide({ fromCollections: before.availablePaise / 100 + 1 })).status === 400);
+    check("negative money source → 400", (await decide({ fromCollections: -1 })).status === 400);
+    const cAp = await decide({ fromCollections: 500 });
+    check("approved with a past date given and a start date", cAp.status === 200 && cAp.data.instalmentPaise === 100_000, cAp.data);
+    check("approval alone does not count as invested", (await inv()).givenPaise === before.givenPaise);
+    const cd = { mode: "UPI", companyAccountId: acc.id, amount: "4950", disbursedOn: dayOffset(-12), firstDueDate: dayOffset(-7) };
+    check("disburse with more than available from collections → 400", (await admin.req("POST", `/api/loans/${cl.data.id}/disburse`, payForm({ ...cd, reference: `UTR${rnd(10)}`, fromCollections: "4900" }, true))).status === 400);
+    const cDone = await admin.req("POST", `/api/loans/${cl.data.id}/disburse`, payForm({ ...cd, reference: `UTR${rnd(10)}`, fromCollections: "500" }, true));
+    const rows = await prisma.instalment.findMany({ where: { loanId: cl.data.id }, orderBy: { seq: "asc" } });
+    check("back-dated loan: 6 dues, first 7 days ago, then every 5 days", cDone.status === 200 && rows.length === 6 && rows[0].dueDate.getTime() === new Date(`${dayOffset(-7)}T00:00:00+05:30`).getTime()
+      && rows.every((r, i) => i === 0 || r.dueDate.getTime() - rows[i - 1].dueDate.getTime() === 5 * 86_400_000), cDone.data);
+    const mid = await inv();
+    check("investment: ₹4,950 given = ₹4,450 own + ₹500 from collections", mid.givenPaise - before.givenPaise === 495_000 && mid.ownPaise - before.ownPaise === 445_000 && mid.reusedPaise - before.reusedPaise === 50_000 && before.availablePaise - mid.availablePaise === 50_000, mid);
+    check("fee counts as earned when money is given", mid.earnedPaise - before.earnedPaise === 5_000);
+    await admin.req("POST", "/api/payments", payForm({ loanId: cl.data.id, amount: "1200", paidOn: dayOffset(-7), method: "CASH", idempotencyKey: randomUUID() }));
+    const after = await inv();
+    check("₹1,200 collected adds ₹200 interest to earnings, not ₹1,200", after.collectedPaise - mid.collectedPaise === 120_000 && after.earnedPaise - mid.earnedPaise === 20_000, after);
+    await admin.post(`/api/customers/${c1.data.id}/assign`, { collectorId: ca.data.id });
+    const cView = await colA.get(`/api/loans/${cl.data.id}`);
+    check("collector does not see the owner's money source", cView.status === 200 && cView.data.loan.fromCollectionsPaise === null, cView.data);
+    // Collector commission: admin only, starts at 0, comes off earnings, never touches the customer's balance.
+    const comm = (s: Client, amount: unknown, id = cl.data.id) => s.post(`/api/loans/${id}/commission`, { amount });
+    const stored = async () => (await prisma.loan.findUniqueOrThrow({ where: { id: cl.data.id } })).commissionPaise;
+    const outBefore = (await admin.get(`/api/loans/${cl.data.id}`)).data.loan;
+    check("commission starts at 0", outBefore.commissionPaise === 0);
+    check("collector cannot set commission → 403", (await comm(colA, 100)).status === 403);
+    check("signed-out user cannot set commission → 401", (await comm(anon, 100)).status === 401);
+    check("negative, blank, text, 3-decimal and too-large commission → 400", (await Promise.all([-1, "", null, "abc", 1.234, 5001].map((a) => comm(admin, a)))).every((r) => r.status === 400) && (await stored()) === 0);
+    check("admin saves ₹150.50 commission", (await comm(admin, "150.50")).status === 200 && (await stored()) === 15_050);
+    const inv2 = await inv();
+    check("commission comes off earnings only", after.earnedPaise - inv2.earnedPaise === 15_050 && inv2.commissionPaise - after.commissionPaise === 15_050 && inv2.collectedPaise === after.collectedPaise && inv2.availablePaise === after.availablePaise);
+    check("customer balance unchanged", (await admin.get(`/api/loans/${cl.data.id}`)).data.loan.ledger.outstandingPaise === outBefore.ledger.outstandingPaise);
+    check("collector does not see the commission", (await colA.get(`/api/loans/${cl.data.id}`)).data.loan.commissionPaise === null);
+    check("admin changes it back to 0; both changes audited", (await comm(admin, 0)).status === 200 && (await stored()) === 0 && (await prisma.auditLog.count({ where: { action: "LOAN_COMMISSION_SET", entityId: cl.data.id } })) === 2);
+    const nc = await admin.post("/api/customers", { name: "Not Given Yet", age: 40 });
+    const nd = await admin.post("/api/loans", { ...base, customerId: nc.data.id, termDays: 5 });
+    check("commission before the money is given → 400", !!nd.data.id && (await comm(admin, 100, nd.data.id)).status === 400, nd.data);
+    const invHtml = await admin.req("GET", "/admin/investment");
+    check("admin opens the investment page; collector cannot", invHtml.status === 200 && (await colA.req("GET", "/admin/investment")).status !== 200);
   }
 
   console.log("\n— Not received today (note)");
@@ -389,6 +538,11 @@ async function main() {
   const custDocs = await cust.get(`/api/documents?customerId=${customerId}`);
   check("customer gets no URL for own Aadhaar scan either", custDocs.data.documents.find((d: any) => d.type === "AADHAAR")?.url === null);
   check("customer doesn't get APR", myLoan.data.loan.aprBps === null && (await admin.get(`/api/loans/${loanId}`)).data.loan.aprBps !== null);
+
+  const custLoanDocs = (await cust.get(`/api/documents?loanId=${loanId}`)).data.documents ?? [];
+  check("customer doesn't see staff-only loan attachments", !custLoanDocs.some((d: any) => d.type === "LOAN_ATTACHMENT"));
+  const custAttForm = new FormData(); custAttForm.set("file", new File([PNG], "x.png", { type: "image/png" }));
+  check("customer cannot add loan attachments → 403", (await cust.req("POST", `/api/loans/${loanId}/attachments`, custAttForm)).status === 403);
 
   console.log("\n— Upload requests (customer uploads only when asked)");
   check("customer cannot send payment proof without a request → 400/403", [400, 403].includes((await cust.req("POST", "/api/payments/customer-proof", payForm({ loanId, amount: "240", paidOn: today(), method: "UPI", referenceNo: `CUPI${rnd(9)}`, idempotencyKey: randomUUID() }, true))).status));

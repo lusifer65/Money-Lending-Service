@@ -81,7 +81,7 @@ export default async function CollectorHome() {
                     </div>
                     <div className="mt-3 flex gap-2">
                       <Link href={`/collector/collect/${x.loanId}`} className="btn-primary min-h-10 flex-1"><Icon name="rupee" className="h-4 w-4" /><T en="Collect" hi="वसूलें" /></Link>
-                      <a href={`tel:${x.customer.mobile}`} className="btn-secondary min-h-10 px-3.5" aria-label={`Call ${x.customer.name}`}><Icon name="phone" className="h-4 w-4" /><span className="hidden sm:inline"><T en="Call" hi="कॉल" /></span></a>
+                      {x.customer.mobile && <a href={`tel:${x.customer.mobile}`} className="btn-secondary min-h-10 px-3.5" aria-label={`Call ${x.customer.name}`}><Icon name="phone" className="h-4 w-4" /><span className="hidden sm:inline"><T en="Call" hi="कॉल" /></span></a>}
                     </div>
                   </div>
                 </div>

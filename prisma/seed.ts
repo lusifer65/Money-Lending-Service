@@ -56,8 +56,8 @@ async function main() {
   });
   const day = (n: number) => istDateKey(new Date(Date.now() + n * 86_400_000));
   await disburseLoan(adminActor, loan.id, {
-    amount: 1_980_000, mode: "BANK_TRANSFER", reference: `UTRDEMO${Date.now()}`, companyAccountId: account.id, disbursedOn: day(-6), firstDueDate: day(-5),
-  }, demoFile("disbursement.png"));
+    parts: [{ amount: 1_980_000, mode: "BANK_TRANSFER", reference: `UTRDEMO${Date.now()}`, companyAccountId: account.id }], disbursedOn: day(-6), firstDueDate: day(-5),
+  }, [demoFile("disbursement.png")]);
   for (const n of [-5, -4, -3]) {
     await recordPayment(colActor, { loanId: loan.id, amount: 24_000, paidOn: day(n), method: "CASH", idempotencyKey: randomUUID(), referenceNo: undefined, bookReceiptNo: undefined, note: undefined });
     await new Promise((r) => setTimeout(r, 5));

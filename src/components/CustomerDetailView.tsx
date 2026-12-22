@@ -11,6 +11,7 @@ import { DocumentList } from "./DocumentList";
 import { DocumentUploader } from "./forms/DocumentUploader";
 import { AssignCollectorForm, RevealButton } from "./forms/AdminLoanForms";
 import { KycNumbersForm } from "./forms/KycNumbersForm";
+import { MissingDetailsForm } from "./forms/MissingDetailsForm";
 import { SetupCodeButton } from "./forms/SetupCodeButton";
 import { KycOptionalButton } from "./forms/KycOptionalButton";
 import { AskUploadForm, CancelRequestButton } from "./forms/UploadRequestForms";
@@ -43,14 +44,15 @@ export async function CustomerDetailView({ user, customerId, base }: { user: Ses
         <div>
           <Section en="Profile" hi="प्रोफ़ाइल">
             <dl>
-              <Row k={<T en="Mobile" hi="मोबाइल" />} v={<a className="link" href={`tel:${c.mobile}`}>{c.mobile}</a>} />
+              <Row k={<T en="Mobile" hi="मोबाइल" />} v={c.mobile ? <a className="link" href={`tel:${c.mobile}`}>{c.mobile}</a> : "—"} />
               <Row k={<T en="Address" hi="पता" />} v={fullAddress(c)} />
               <Row k={<T en="Age" hi="उम्र" />} v={c.age} />
-              <Row k={<T en="Business" hi="व्यवसाय" />} v={c.occupation} />
+              <Row k={<T en="Business" hi="व्यवसाय" />} v={c.occupation ?? "—"} />
               {c.shopName && <Row k={<T en="Shop name" hi="दुकान का नाम" />} v={c.shopName} />}
               {"nomineeName" in c && c.nomineeName && <Row k={<T en="Nominee" hi="नॉमिनी" />} v={`${c.nomineeName} (${c.nomineeRelation})`} />}
               <Row k={<T en="Registered" hi="पंजीकरण" />} v={fmtDate(c.createdAt)} />
             </dl>
+            {isAdmin && (!c.mobile || !c.address || !c.occupation) && <div className="mt-3"><MissingDetailsForm customerId={c.id} need={{ mobile: !c.mobile, address: !c.address, occupation: !c.occupation }} /></div>}
           </Section>
           <Section en="KYC & bank" hi="KYC और बैंक">
             {"aadhaarMasked" in c ? (
@@ -75,7 +77,9 @@ export async function CustomerDetailView({ user, customerId, base }: { user: Ses
               <Row k="Google" v={login.googleLinked ? <Badge tone="green"><T en="Connected" hi="जुड़ा है" /></Badge> : <T en="Not connected" hi="नहीं जुड़ा" />} />
               <Row k={<T en="Last login" hi="पिछला लॉगिन" />} v={login.lastLoginAt ? fmtDateTime(login.lastLoginAt) : "—"} />
             </dl>
-            {login.active && <SetupCodeButton customerId={c.id} hasPassword={login.hasPassword} />}
+            {!login.exists
+              ? <p className="text-sm text-zinc-500"><T en="Add the customer's mobile number to set up their login." hi="लॉगिन बनाने के लिए ग्राहक का मोबाइल नंबर जोड़ें।" /></p>
+              : login.active && <SetupCodeButton customerId={c.id} hasPassword={login.hasPassword} />}
           </Section>
           {isAdmin && (
             <Section en="Assigned collector" hi="नियुक्त कलेक्टर">

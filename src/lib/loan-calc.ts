@@ -8,7 +8,7 @@ export interface TermsInput {
   instalmentCount: number;
   frequency: Frequency;
   skipSundays: boolean;
-  termDays?: number | null; // ONE_TIME only: days from disbursement to the single repayment
+  termDays?: number | null; // ONE_TIME: days to the single repayment · CUSTOM: days between instalments
 }
 
 export interface ComputedTerms {
@@ -39,21 +39,22 @@ export function periodDays(frequency: Frequency, termDays?: number | null): numb
 }
 
 /** Due dates (IST midnight) starting at firstDue. */
-export function buildDueDates(firstDue: Date, count: number, frequency: Frequency, skipSundays: boolean): Date[] {
+export function buildDueDates(firstDue: Date, count: number, frequency: Frequency, skipSundays: boolean, termDays?: number | null): Date[] {
   const dates: Date[] = [];
   let d = new Date(firstDue);
   const isSundayIST = (x: Date) => new Date(x.getTime() + 5.5 * 3600_000).getUTCDay() === 0;
   if (frequency === "ONE_TIME") return [new Date(d)]; // the whole amount on one date
+  const step = periodDays(frequency, termDays) * DAY;
   while (dates.length < count) {
     if (!(frequency === "DAILY" && skipSundays && isSundayIST(d))) dates.push(new Date(d));
-    d = new Date(d.getTime() + (frequency === "DAILY" ? DAY : 7 * DAY));
+    d = new Date(d.getTime() + step);
   }
   return dates;
 }
 
 export function buildSchedule(terms: TermsInput, firstDue: Date) {
   const c = computeTerms(terms);
-  return buildDueDates(firstDue, terms.instalmentCount, terms.frequency, terms.skipSundays).map((dueDate, i) => ({
+  return buildDueDates(firstDue, terms.instalmentCount, terms.frequency, terms.skipSundays, terms.termDays).map((dueDate, i) => ({
     seq: i + 1,
     dueDate,
     amountPaise: i === terms.instalmentCount - 1 ? c.lastInstalmentPaise : c.instalmentPaise,

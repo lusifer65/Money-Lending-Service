@@ -2,9 +2,12 @@
 import { useMemo, useState } from "react";
 import { api, useAction } from "@/lib/client";
 import { computeAprBps, computeTerms, flatRateBps } from "@/lib/loan-calc";
-import { LOAN_POLICY, policyViolations, processingFeeBounds } from "@/lib/policy";
-import { inr, istDateKey } from "@/lib/money";
+import { LOAN_POLICY, policyViolations, processingFeeBounds, usesTermDays } from "@/lib/policy";
+import { inr } from "@/lib/money";
 import { Field, FormError } from "../FormBits";
+import { MoneyGivenFields, useMoneyGiven, type MoneyGivenInitial } from "./MoneyGivenFields";
+import { DisbursementPartsFields, useDisbursementParts } from "./DisbursementParts";
+import { RepayAmount } from "../RepayAmount";
 import { L, T } from "../T";
 import { Opt } from "../Opt";
 import { tr, useTr } from "@/lib/lang-client";
@@ -17,17 +20,20 @@ const CHECKS = [
   { k: "fraud", en: "No fraud flags / duplicates found", hi: "कोई धोखाधड़ी संकेत नहीं" },
 ] as const;
 
-export function DecisionForm({ loanId, requestedPaise, requestedInstalments, requestedFrequency, requestedTermDays, requestedTotalPaise, requestedProcessingFeePaise, requestedSkipSundays, monthlyIncomePaise }: { loanId: string; requestedPaise: number; requestedInstalments: number; requestedFrequency: string; requestedTermDays: number | null; requestedTotalPaise: number | null; requestedProcessingFeePaise: number | null; requestedSkipSundays: boolean; monthlyIncomePaise: number | null }) {
+export function DecisionForm({ loanId, requestedPaise, requestedInstalments, requestedFrequency, requestedTermDays, requestedTotalPaise, requestedProcessingFeePaise, requestedSkipSundays, monthlyIncomePaise, availablePaise }: { loanId: string; requestedPaise: number; requestedInstalments: number | null; requestedFrequency: string; requestedTermDays: number | null; requestedTotalPaise: number | null; requestedProcessingFeePaise: number | null; requestedSkipSundays: boolean; monthlyIncomePaise: number | null; availablePaise: number }) {
   const { busy, error, run } = useAction();
   const [checks, setChecks] = useState({ kyc: false, affordability: false, documents: false, fraud: false });
-  const [t, setT] = useState({ principal: String(requestedPaise / 100), totalToCollect: String((requestedTotalPaise ?? Math.round(requestedPaise * 1.2)) / 100), processingFee: String((requestedProcessingFeePaise ?? processingFeeBounds(requestedPaise).defaultPaise) / 100), frequency: (FREQUENCIES as readonly string[]).includes(requestedFrequency) ? requestedFrequency as Frequency : "DAILY", instalmentCount: String(requestedInstalments), termDays: String(requestedTermDays ?? 30), skipSundays: requestedSkipSundays });
+  const [t, setT] = useState({ principal: String(requestedPaise / 100), totalToCollect: String((requestedTotalPaise ?? Math.round(requestedPaise * 1.2)) / 100), processingFee: String((requestedProcessingFeePaise ?? processingFeeBounds(requestedPaise).defaultPaise) / 100), frequency: (FREQUENCIES as readonly string[]).includes(requestedFrequency) ? requestedFrequency as Frequency : "DAILY", instalmentCount: String(requestedInstalments ?? ""), termDays: String(requestedTermDays ?? 30), skipSundays: requestedSkipSundays });
   const [reason, setReason] = useState("");
+  const money = useMoneyGiven({}, t.frequency, Number(t.termDays) || null);
+  const netPaise = Math.max(0, Math.round(Number(t.principal) * 100) - Math.round(Number(t.processingFee) * 100)) || 0;
+  const moneyOk = !!money.givenOn && money.firstDueDate > money.givenOn && Math.round(Number(money.fromCollections) * 100) <= Math.min(netPaise, availablePaise);
 
   const preview = useMemo(() => {
     const oneTime = t.frequency === "ONE_TIME";
-    const p = Math.round(Number(t.principal) * 100), n = oneTime ? 1 : Number(t.instalmentCount), c = Math.round(Number(t.totalToCollect) * 100);
-    const termDays = oneTime ? Number(t.termDays) : null;
-    if (!(p > 0 && n > 0 && c >= p) || (oneTime && !(termDays! > 0))) return null;
+    const p = Math.round(Number(t.principal) * 100), n = oneTime ? 1 : Number(t.instalmentCount) || 0, c = Math.round(Number(t.totalToCollect) * 100);
+    const termDays = usesTermDays(t.frequency) ? Number(t.termDays) : null;
+    if (!(p > 0 && n > 0 && c >= p) || (termDays !== null && !(termDays > 0))) return null;
     const terms = { principalPaise: p, totalInterestPaise: c - p, processingFeePaise: Math.round(Number(t.processingFee) * 100), instalmentCount: n, frequency: t.frequency, skipSundays: t.frequency === "DAILY" && t.skipSundays, termDays };
     const violations = policyViolations({ givenPaise: p, collectPaise: c, feePaise: terms.processingFeePaise, instalments: n, frequency: terms.frequency, skipSundays: terms.skipSundays, termDays });
     return { ...computeTerms(terms), apr: computeAprBps(terms) / 100, violations };
@@ -36,14 +42,13 @@ export function DecisionForm({ loanId, requestedPaise, requestedInstalments, req
   const tenure = LOAN_POLICY.tenure[t.frequency];
 
   // One-time loans have no monthly instalment; the whole amount falls due on one date.
-  const monthlyBurden = preview && t.frequency !== "ONE_TIME" ? preview.instalmentPaise * (t.frequency === "DAILY" ? (t.skipSundays ? 26 : 30) : 4) : 0;
-  const allChecked = Object.values(checks).every(Boolean);
+  const monthlyBurden = preview && t.frequency !== "ONE_TIME" ? preview.instalmentPaise * (t.frequency === "DAILY" ? (t.skipSundays ? 26 : 30) : t.frequency === "CUSTOM" ? 30 / Number(t.termDays) : 4) : 0;
   const set = (k: keyof typeof t) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setT({ ...t, [k]: e.target.value });
 
   return (
     <div className="space-y-4">
       <fieldset className="space-y-2">
-        <legend className="label"><T en="Review checklist" hi="समीक्षा सूची" /></legend>
+        <legend className="label"><T en="Review checklist (optional)" hi="समीक्षा सूची (वैकल्पिक)" /></legend>
         {CHECKS.map((c) => (
           <label key={c.k} className={`flex cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 text-sm ring-1 ring-inset transition-colors ${checks[c.k] ? "bg-brand-50 ring-brand-600/25" : "bg-white ring-zinc-200 hover:bg-zinc-50"}`}>
             <input type="checkbox" className="mt-0.5 h-4 w-4" checked={checks[c.k]} onChange={(e) => setChecks({ ...checks, [c.k]: e.target.checked })} />
@@ -54,22 +59,24 @@ export function DecisionForm({ loanId, requestedPaise, requestedInstalments, req
       <div className="grid gap-3 sm:grid-cols-3">
         <Field en="Principal (₹)" hi="मूलधन"><input className="input" type="number" min={1} value={t.principal} onChange={set("principal")} /></Field>
         <Field en="Amount to collect (₹)" hi="वसूली राशि"><input className="input" type="number" min={1} value={t.totalToCollect} onChange={set("totalToCollect")} /></Field>
-        <Field en="Processing fee (₹)" hi="प्रोसेसिंग फीस" hint={feeRange ? `${inr(feeRange.minPaise)} – ${inr(feeRange.maxPaise)} (0.5–2%)` : undefined}><input className="input" type="number" min={0} step="0.01" value={t.processingFee} onChange={set("processingFee")} /></Field>
+        <Field en="Processing fee (₹)" hi="प्रोसेसिंग फीस" hint={feeRange ? `${inr(feeRange.minPaise)} – ${inr(feeRange.maxPaise)}` : undefined}><input className="input" type="number" min={0} step="0.01" value={t.processingFee} onChange={set("processingFee")} /></Field>
         <Field en="Frequency" hi="किस्त अवधि">
           <select className="input" value={t.frequency} onChange={set("frequency")}>{FREQUENCIES.map((f) => <Opt key={f} value={f} {...FREQUENCY_LABELS[f]} />)}</select>
         </Field>
         {t.frequency === "ONE_TIME"
           ? <Field en="Repay after (days)" hi="कितने दिन बाद वापसी"><input className="input" type="number" min={LOAN_POLICY.oneTimeDays.min} max={LOAN_POLICY.oneTimeDays.max} value={t.termDays} onChange={set("termDays")} /></Field>
-          : <Field en={t.frequency === "WEEKLY" ? "No. of weeks" : "No. of days"} hi={t.frequency === "WEEKLY" ? "कितने हफ्ते" : "कितने दिन"}><input className="input" type="number" min={tenure.min} max={tenure.max} value={t.instalmentCount} onChange={set("instalmentCount")} /></Field>}
+          : <Field en={t.frequency === "WEEKLY" ? "No. of weeks" : t.frequency === "CUSTOM" ? "No. of instalments" : "No. of days"} hi={t.frequency === "WEEKLY" ? "कितने हफ्ते" : t.frequency === "CUSTOM" ? "कितनी किस्तें" : "कितने दिन"}><input className="input" type="number" min={tenure.min} max={tenure.max} value={t.instalmentCount} onChange={set("instalmentCount")} /></Field>}
+        {t.frequency === "CUSTOM" && <Field en="Collect every (days)" hi="कितने-कितने दिन पर लेना है"><input className="input" type="number" min={LOAN_POLICY.customDays.min} max={LOAN_POLICY.customDays.max} value={t.termDays} onChange={set("termDays")} /></Field>}
       </div>
       {t.frequency === "DAILY" && (
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={t.skipSundays} onChange={(e) => setT({ ...t, skipSundays: e.target.checked })} /> <T en="No collection on Sundays" hi="रविवार को वसूली नहीं" /></label>
       )}
+      {t.frequency === "CUSTOM" && !t.instalmentCount && <p className="text-sm text-amber-700"><T en="Enter the number of instalments to approve." hi="स्वीकृति के लिए किस्तों की संख्या भरें।" /></p>}
       {preview && (
         <div className="grid grid-cols-2 gap-4 rounded-2xl bg-zinc-50 p-4 text-sm ring-1 ring-zinc-900/5 ring-inset sm:grid-cols-4">
           <div><T en="Interest" hi="ब्याज" /><br /><b>{inr(preview.totalInterestPaise)}</b> <span className="text-xs text-zinc-500">({(flatRateBps(Math.round(Number(t.principal) * 100), preview.totalInterestPaise) / 100).toFixed(2)}%)</span></div>
           <div><T en="Customer receives" hi="ग्राहक को मिलेगा" /><br /><b>{inr(Math.round(Number(t.principal) * 100) - Math.round(Number(t.processingFee) * 100))}</b></div>
-          <div><T en="Instalment" hi="किस्त" /><br /><b>{inr(preview.instalmentPaise)}</b>{preview.lastInstalmentPaise !== preview.instalmentPaise && <span className="text-xs text-zinc-500"> (<T en="last" hi="अंतिम" /> {inr(preview.lastInstalmentPaise)})</span>}</div>
+          <div><T en="Customer repays" hi="ग्राहक चुकाएगा" /><br /><RepayAmount instalmentPaise={preview.instalmentPaise} lastInstalmentPaise={preview.lastInstalmentPaise} frequency={t.frequency} termDays={Number(t.termDays)} /></div>
           <div><T en="Effective APR" hi="प्रभावी वार्षिक दर (APR)" /><br /><b>{preview.apr.toFixed(2)}%</b></div>
           {monthlyIncomePaise && monthlyBurden > 0 ? (
             <div className={`col-span-2 sm:col-span-4 ${monthlyBurden > monthlyIncomePaise * 0.5 ? "text-red-600" : "text-zinc-500"}`}>
@@ -84,11 +91,12 @@ export function DecisionForm({ loanId, requestedPaise, requestedInstalments, req
           {preview.violations.map((v) => <div key={v}><L text={v} /></div>)}
         </div>
       )}
+      <MoneyGivenFields m={money} netPaise={netPaise} availablePaise={availablePaise} oneTime={t.frequency === "ONE_TIME"} />
       <Field en="Reason / remarks (recorded)" hi="कारण / टिप्पणी"><textarea className="input" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></Field>
       <FormError error={error} />
       <div className="flex flex-wrap gap-2">
-        <button className="btn-success" disabled={busy || !allChecked || reason.trim().length < 3 || !preview || preview.violations.length > 0}
-          onClick={() => run(() => api(`/api/loans/${loanId}/decision`, { json: { decision: "APPROVE", reason, checklist: checks, terms: { ...t, instalmentCount: t.frequency === "ONE_TIME" ? "1" : t.instalmentCount, termDays: t.frequency === "ONE_TIME" ? t.termDays : "", skipSundays: t.frequency === "DAILY" && t.skipSundays } } }))}>
+        <button className="btn-success" disabled={busy || !moneyOk || !preview || preview.violations.length > 0}
+          onClick={() => run(() => api(`/api/loans/${loanId}/decision`, { json: { decision: "APPROVE", reason, checklist: checks, givenOn: money.givenOn, firstDueDate: money.firstDueDate, fromCollections: money.fromCollections, terms: { ...t, instalmentCount: t.frequency === "ONE_TIME" ? "1" : t.instalmentCount, termDays: usesTermDays(t.frequency) ? t.termDays : "", skipSundays: t.frequency === "DAILY" && t.skipSundays } } }))}>
           ✓ <T en="Approve" hi="स्वीकृत करें" />
         </button>
         <button className="btn-danger" disabled={busy || reason.trim().length < 3}
@@ -96,37 +104,23 @@ export function DecisionForm({ loanId, requestedPaise, requestedInstalments, req
           ✕ <T en="Reject" hi="अस्वीकार करें" />
         </button>
       </div>
-      {!allChecked && <p className="text-xs text-zinc-500"><T en="Tick all checks to enable approval." hi="स्वीकृति के लिए सभी जांच चुनें।" /></p>}
+      <p className="text-xs text-zinc-500"><T en="Remarks are needed only to reject." hi="टिप्पणी केवल अस्वीकार करने के लिए ज़रूरी है।" /></p>
     </div>
   );
 }
 
-export function DisburseForm({ loanId, netPaise, accounts, frequency = "DAILY", termDays }: { loanId: string; netPaise: number; accounts: { id: string; label: string; accountMasked: string }[]; frequency?: string; termDays?: number | null }) {
+export function DisburseForm({ loanId, netPaise, accounts, frequency, termDays, availablePaise, initial }: { loanId: string; netPaise: number; accounts: { id: string; label: string; accountMasked: string }[]; frequency: Frequency; termDays?: number | null; availablePaise: number; initial: MoneyGivenInitial }) {
   const { busy, error, run } = useAction();
-  const today = istDateKey();
-  const tomorrow = istDateKey(new Date(Date.now() + 86_400_000));
-  // Suggested first due date: tomorrow (daily), in a week (weekly), or after the agreed days (one time).
-  const gap = frequency === "ONE_TIME" ? termDays ?? 30 : frequency === "WEEKLY" ? 7 : 1;
-  const firstDue = istDateKey(new Date(Date.now() + gap * 86_400_000));
+  const money = useMoneyGiven(initial, frequency, termDays ?? null);
+  const parts = useDisbursementParts(netPaise);
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); const fd = new FormData(e.currentTarget); run(() => api(`/api/loans/${loanId}/disburse`, { form: fd })); }}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field en="Amount disbursed (₹)" hi="जारी राशि" hint="Principal minus processing fee / मूलधन - फीस"><input name="amount" className="input" type="number" step="0.01" defaultValue={(netPaise / 100).toFixed(2)} readOnly /></Field>
-        <Field en="Mode" hi="माध्यम"><select name="mode" className="input"><option value="UPI">UPI</option><Opt value="BANK_TRANSFER" en="Bank transfer" hi="बैंक ट्रांसफर" /><Opt value="CHEQUE" en="Cheque" hi="चेक" /></select></Field>
-        <Field en="Paid from company account" hi="कंपनी खाता">
-          <select name="companyAccountId" className="input" required defaultValue="">
-            <Opt value="" disabled en="Select" hi="चुनें" />
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.label} ({a.accountMasked})</option>)}
-          </select>
-        </Field>
-        <Field en="UTR / transaction ref" hi="UTR / संदर्भ संख्या"><input name="reference" className="input" required minLength={4} maxLength={64} /></Field>
-        <Field en="Disbursement date" hi="जारी तिथि"><input name="disbursedOn" type="date" className="input" defaultValue={today} max={today} required /></Field>
-        <Field en={frequency === "ONE_TIME" ? "Full repayment due on" : "First instalment due"} hi={frequency === "ONE_TIME" ? "पूरा पैसा लौटाने की तिथि" : "पहली किस्त तिथि"}><input name="firstDueDate" type="date" className="input" defaultValue={firstDue} min={tomorrow} required /></Field>
-      </div>
-      <Field en="Payment proof / screenshot" hi="भुगतान प्रमाण"><input name="proof" type="file" accept="image/*,application/pdf" className="input" required /></Field>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); const fd = new FormData(e.currentTarget); fd.set("parts", parts.json()); run(() => api(`/api/loans/${loanId}/disburse`, { form: fd })); }}>
+      <DisbursementPartsFields d={parts} netPaise={netPaise} accounts={accounts} />
+      <MoneyGivenFields m={money} netPaise={netPaise} availablePaise={availablePaise} oneTime={frequency === "ONE_TIME"} />
+      <Field en="Payment proof / screenshot" hi="भुगतान प्रमाण" hint="You can choose more than one file, up to 5 / एक से ज़्यादा फ़ाइल चुन सकते हैं, अधिकतम 5"><input name="proof" type="file" multiple accept="image/*,application/pdf" className="input" required /></Field>
       {accounts.length === 0 && <p className="text-sm text-red-700"><T en="Add a company account first (Admin → Accounts). Personal accounts are not allowed." hi="पहले कंपनी खाता जोड़ें (एडमिन → कंपनी खाते)। व्यक्तिगत खाते मान्य नहीं हैं।" /></p>}
       <FormError error={error} />
-      <button className="btn-primary" disabled={busy || accounts.length === 0}><T en="Record disbursement" hi="भुगतान दर्ज करें" /></button>
+      <button className="btn-primary" disabled={busy || accounts.length === 0 || !parts.ok}><T en="Record disbursement" hi="भुगतान दर्ज करें" /></button>
     </form>
   );
 }
@@ -166,13 +160,16 @@ export function RevealButton({ customerId, field, label }: { customerId: string;
 
 export function AssignCollectorForm({ customerId, current, collectors }: { customerId: string; current: string; collectors: { id: string; name: string }[] }) {
   const { busy, error, success, run } = useAction();
-  const [val, setVal] = useState(current);
+  // The current holder may be the admin (no collector chosen at registration) or a disabled collector.
+  const listed = collectors.some((c) => c.id === current);
+  const [val, setVal] = useState(listed ? current : "");
   return (
     <div className="flex flex-wrap items-end gap-2">
       <select className="input w-auto" value={val} onChange={(e) => setVal(e.target.value)}>
+        {!listed && <Opt value="" disabled en="Select" hi="चुनें" />}
         {collectors.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
       </select>
-      <button className="btn-secondary" disabled={busy || val === current} onClick={() => run(() => api(`/api/customers/${customerId}/assign`, { json: { collectorId: val } }), { message: "Reassigned" })}><T en="Reassign" hi="बदलें" /></button>
+      <button className="btn-secondary" disabled={busy || !val || val === current} onClick={() => run(() => api(`/api/customers/${customerId}/assign`, { json: { collectorId: val } }), { message: "Reassigned" })}><T en="Reassign" hi="बदलें" /></button>
       <FormError error={error} success={success} />
     </div>
   );

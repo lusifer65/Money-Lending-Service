@@ -32,7 +32,7 @@ export default async function CustomerHome({ searchParams }: { searchParams: Pro
   const profile = (
     <Section en="My profile" hi="मेरी प्रोफ़ाइल">
       <dl>
-        <Row k={<T en="Mobile" hi="मोबाइल" />} v={me.mobile} />
+        <Row k={<T en="Mobile" hi="मोबाइल" />} v={me.mobile ?? "—"} />
         <Row k={<T en="Address" hi="पता" />} v={fullAddress(me)} />
         {"bankAccountMasked" in me && <Row k={<T en="Bank account" hi="बैंक खाता" />} v={<span className="font-mono">{me.bankAccountMasked}</span>} />}
         {"aadhaarMasked" in me && <Row k={<T en="Aadhaar" hi="आधार" />} v={<span className="font-mono">{me.aadhaarMasked}</span>} />}
@@ -102,7 +102,7 @@ export default async function CustomerHome({ searchParams }: { searchParams: Pro
               <Row k={<T en="Amount sanctioned" hi="स्वीकृत राशि" />} v={inr(detail.principalPaise)} />
               <Row k={<T en="Processing fee (deducted)" hi="प्रोसेसिंग फीस (काटी गई)" />} v={`− ${inr(detail.processingFeePaise ?? 0)}`} />
               <Row k={<T en="Total you repay" hi="कुल चुकाना है" />} v={inr(detail.totalPayablePaise)} />
-              <Row k={<T en="Instalment" hi="किस्त" />} v={<>{inr(detail.instalmentPaise)} <FrequencyText frequency={detail.frequency} lower /></>} />
+              <Row k={<T en="Instalment" hi="किस्त" />} v={<>{inr(detail.instalmentPaise)} <FrequencyText frequency={detail.frequency} days={detail.termDays} lower /></>} />
               {detail.firstDueDate && <Row k={detail.frequency === "ONE_TIME" ? <T en="Repay by" hi="वापसी की तारीख" /> : <T en="First due date" hi="पहली किस्त की तारीख" />} v={fmtDate(detail.firstDueDate)} />}
             </dl>
             </div>

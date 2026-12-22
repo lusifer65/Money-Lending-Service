@@ -53,17 +53,23 @@ async function assertAadhaarFree(aadhaar: string, exceptCustomerId?: string) {
 /** Photos taken while registering: customer photo, Aadhaar card, cancelled cheque. */
 export interface CustomerPhotos { photo?: File; aadhaarPhoto?: File; aadhaarBackPhoto?: File; panPhoto?: File; chequePhoto?: File }
 
+/** Admin needs only name and age; collectors must fill these too. */
+const COLLECTOR_REQUIRED = ["mobile", "address", "pincode", "district", "state", "occupation"] as const;
+
 export async function createCustomer(actor: Actor, input: CreateInput, photos: CustomerPhotos = {}) {
   const { user } = actor;
   if (input.kycOptional?.length && user.role !== "ADMIN") throw forbidden("Only admin can make KYC documents optional / केवल एडमिन");
+  if (user.role !== "ADMIN" && COLLECTOR_REQUIRED.some((k) => !input[k])) {
+    throw badRequest("Mobile, address, pincode, district, state and occupation are required / मोबाइल, पता, पिनकोड, ज़िला, राज्य और व्यवसाय ज़रूरी हैं");
+  }
+  // Admin may leave the collector empty: the customer then stays with the admin until assigned.
   let collectorId = user.id;
-  if (user.role === "ADMIN") {
-    if (!input.collectorId) throw badRequest("Select a collector / कलेक्टर चुनें");
+  if (user.role === "ADMIN" && input.collectorId) {
     const col = await prisma.user.findFirst({ where: { id: input.collectorId, role: "COLLECTOR", status: "ACTIVE" } });
     if (!col) throw badRequest("Collector not found or disabled");
     collectorId = col.id;
   }
-  await assertMobileFree(input.mobile);
+  if (input.mobile) await assertMobileFree(input.mobile);
   if (input.aadhaar) await assertAadhaarFree(input.aadhaar);
 
   return prisma.$transaction(async (tx) => {
@@ -89,8 +95,9 @@ export async function createCustomer(actor: Actor, input: CreateInput, photos: C
       },
     });
     // Customer login account: no password until the customer sets one with a staff-issued setup code.
-    await tx.user.create({ data: { role: "CUSTOMER", name: input.name, mobile: input.mobile, customerId: customer.id } });
-    await rememberOccupation(input.occupation, user.id, tx);
+    // Without a mobile number there is no login yet; updateCustomer creates it when the number is added.
+    if (input.mobile) await tx.user.create({ data: { role: "CUSTOMER", name: input.name, mobile: input.mobile, customerId: customer.id } });
+    if (input.occupation) await rememberOccupation(input.occupation, user.id, tx);
     // Encrypted private files + Document rows, in the same transaction as the customer.
     if (photos.photo) await saveDocument(actor, photos.photo, { type: "PHOTO", customerId: customer.id }, tx);
     if (photos.aadhaarPhoto) await saveDocument(actor, photos.aadhaarPhoto, { type: "AADHAAR", customerId: customer.id }, tx);
@@ -176,6 +183,9 @@ export async function updateCustomer(actor: Actor, id: string, input: UpdateInpu
     if (input.occupation) await rememberOccupation(input.occupation, user.id, tx);
     if (input.mobile || input.name) {
       await tx.user.updateMany({ where: { customerId: id }, data: { ...(input.mobile ? { mobile: input.mobile } : {}), ...(input.name ? { name: input.name } : {}) } });
+      if (input.mobile && !(await tx.user.findUnique({ where: { customerId: id }, select: { id: true } }))) {
+        await tx.user.create({ data: { role: "CUSTOMER", name: updated.name, mobile: input.mobile, customerId: id } });
+      }
       if (input.mobile) await tx.session.deleteMany({ where: { user: { customerId: id } } });
     }
     const changedOld: Record<string, unknown> = {};
@@ -218,8 +228,10 @@ export async function assignCollector(actor: Actor, customerId: string, collecto
 export async function customerLoginStatus(user: SessionUser, customerId: string) {
   if (user.role === "CUSTOMER") throw forbidden();
   const c = await prisma.customer.findFirst({ where: { AND: [{ id: customerId }, customerScope(user)] }, select: { login: { select: { passwordHash: true, googleSub: true, lastLoginAt: true, lockedUntil: true, status: true } } } });
-  if (!c?.login) throw notFound();
+  if (!c) throw notFound();
+  if (!c.login) return { exists: false, hasPassword: false, googleLinked: false, lastLoginAt: null, locked: false, active: true };
   return {
+    exists: true,
     hasPassword: !!c.login.passwordHash,
     googleLinked: !!c.login.googleSub,
     lastLoginAt: c.login.lastLoginAt,
@@ -235,7 +247,8 @@ export async function customerLoginStatus(user: SessionUser, customerId: string)
 export async function issueCustomerSetupCode(actor: Actor, customerId: string) {
   if (actor.user.role === "CUSTOMER") throw forbidden();
   const c = await prisma.customer.findFirst({ where: { AND: [{ id: customerId }, customerScope(actor.user)] }, select: { id: true, login: { select: { id: true, mobile: true, status: true } } } });
-  if (!c?.login) throw notFound();
+  if (!c) throw notFound();
+  if (!c.login) throw badRequest("Add the customer's mobile number first / पहले ग्राहक का मोबाइल नंबर जोड़ें");
   if (c.login.status !== "ACTIVE") throw badRequest("Customer login is disabled / ग्राहक लॉगिन बंद है");
   const { code, expiresAt } = await issueSetupCode(c.login);
   await audit(actor, { action: "CUSTOMER_LOGIN_SETUP_ISSUED", entityType: "Customer", entityId: c.id, newValues: { expiresAt, validHours: SETUP_CODE_TTL_HOURS } });

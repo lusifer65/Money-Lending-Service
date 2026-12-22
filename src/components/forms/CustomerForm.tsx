@@ -36,13 +36,13 @@ export function CustomerForm({ collectors, basePath, onCancel, isAdmin = false }
         if (bothSides) form.set("aadhaarBothSides", "true");
         const has = (name: string) => !!(form.get(name) as File | null)?.size;
         for (const p of photos) if (!has(p.name)) form.delete(p.name);
+        // Collectors must add the required photos. Admin may save without any document and add them
+        // later; name and age are the only fields admin must fill.
         const missing = photos.filter((p) => p.doc && !has(p.name));
-        if (missing.length) {
+        if (missing.length && !isAdmin) {
           const en = missing.map((p) => p.en).join(", "), hi = missing.map((p) => p.hi).join(", ");
-          if (!isAdmin) { setError(tr(`Please add: ${en}`, `कृपया जोड़ें: ${hi}`)); return; }
-          // Admin may save without them: they become optional for this customer.
-          if (!confirm(tr(`Save without ${en}? It will be optional for this customer.`, `${hi} के बिना सेव करें? इस ग्राहक के लिए यह वैकल्पिक होगा।`))) return;
-          form.set("kycOptional", missing.map((p) => p.doc).join(","));
+          setError(tr(`Please add: ${en}`, `कृपया जोड़ें: ${hi}`));
+          return;
         }
         run(async () => {
           for (const p of photos) if (has(p.name)) form.set(p.name, await shrinkImage(form.get(p.name) as File));
@@ -55,15 +55,15 @@ export function CustomerForm({ collectors, basePath, onCancel, isAdmin = false }
         <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500"><T en="Basic details" hi="मूल विवरण" /></h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field en="Full name" hi="पूरा नाम" req><input name="name" className="input" required maxLength={100} /></Field>
-          <Field en="Mobile" hi="मोबाइल" req><input name="mobile" className="input" inputMode="numeric" pattern="[6-9][0-9]{9}" maxLength={10} required onInput={digitsOnly} /></Field>
+          <Field en="Mobile" hi="मोबाइल" req={!isAdmin}><input name="mobile" className="input" inputMode="numeric" pattern="[6-9][0-9]{9}" maxLength={10} required={!isAdmin} onInput={digitsOnly} /></Field>
           <Field en="Age" hi="उम्र" hint="More than 20 years / 20 वर्ष से अधिक" req><input name="age" type="number" inputMode="numeric" min={21} max={80} className="input" required /></Field>
-          <OccupationPicker canDelete={isAdmin} />
+          <OccupationPicker canDelete={isAdmin} req={!isAdmin} />
           <Field en="Shop name (optional)" hi="दुकान का नाम (वैकल्पिक)"><input name="shopName" className="input" maxLength={100} /></Field>
         </div>
         {collectors && (
-          <Field en="Assign collector" hi="कलेक्टर चुनें" req>
-            <select name="collectorId" className="input" required defaultValue="">
-              <Opt value="" disabled en="Select" hi="चुनें" />
+          <Field en="Assign collector" hi="कलेक्टर चुनें" hint="Can be assigned later / बाद में भी चुन सकते हैं">
+            <select name="collectorId" className="input" defaultValue="">
+              <Opt value="" en="No collector yet (stays with admin)" hi="अभी कोई नहीं (एडमिन के पास)" />
               {collectors.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </Field>
@@ -71,15 +71,17 @@ export function CustomerForm({ collectors, basePath, onCancel, isAdmin = false }
       </div>
       <div className="space-y-4">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500"><T en="Address" hi="पता" /></h2>
-        <AddressFields />
+        <AddressFields req={!isAdmin} />
       </div>
       <div className="space-y-4">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500"><T en="Photos" hi="फोटो" /></h2>
         <p className="text-xs text-zinc-500"><T en="Saved privately and encrypted. Aadhaar, PAN and cheque are visible to admin only." hi="सुरक्षित और एन्क्रिप्टेड। आधार, पैन व चेक केवल एडमिन देख सकते हैं।" /></p>
         <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          {PHOTOS.map((p) => <PhotoInput key={p.name} name={p.name} en={p.en} hi={p.hi} pdf={p.name !== "photo"} req={!!p.doc} disabled={skipped(p.name)} />)}
+          {PHOTOS.map((p) => <PhotoInput key={p.name} name={p.name} en={p.en} hi={p.hi} pdf={p.name !== "photo"} req={!!p.doc && !isAdmin} disabled={skipped(p.name)} />)}
         </div>
-        <p className="text-xs text-zinc-500"><T en="* Required. PAN and cheque are optional. Aadhaar, PAN, cheque: JPG photo or PDF." hi="* ज़रूरी। पैन और चेक वैकल्पिक। आधार, पैन, चेक: JPG फोटो या PDF।" /></p>
+        <p className="text-xs text-zinc-500">{isAdmin
+          ? <T en="All optional for admin: you can add them later from the customer's page. Aadhaar, PAN, cheque: JPG photo or PDF." hi="एडमिन के लिए सभी वैकल्पिक: बाद में ग्राहक के पेज से जोड़ सकते हैं। आधार, पैन, चेक: JPG फोटो या PDF।" />
+          : <T en="* Required. PAN and cheque are optional. Aadhaar, PAN, cheque: JPG photo or PDF." hi="* ज़रूरी। पैन और चेक वैकल्पिक। आधार, पैन, चेक: JPG फोटो या PDF।" />}</p>
         <label className="flex items-start gap-2 text-sm leading-snug text-zinc-700">
           <input type="checkbox" checked={bothSides} onChange={(e) => setBothSides(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-brand-700" />
           <T en="Aadhaar front file already shows both sides (skip back)" hi="आधार (आगे) फ़ाइल में दोनों तरफ़ है (पीछे वाला छोड़ें)" />

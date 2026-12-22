@@ -164,7 +164,7 @@ There is no SMS/OTP. Staff log in with a password. Customers log in with their m
 
 ## Production checklist
 
-- Product limits (amount, tenure, fee 0.5–2%, interest cap, optional APR cap) live in `src/lib/policy.ts` and apply to collector proposals and admin approvals. Set `maxAprBps` to your approved limit.
+- Product limits (amount, tenure, fee 0.5–2% up to ₹1,000, interest cap, optional APR cap) live in `src/lib/policy.ts` and apply to collector proposals and admin approvals. Set `maxAprBps` to your approved limit.
 - Run migrations with a separate owner role and give the app role only DML rights; revoke UPDATE/DELETE/TRUNCATE on `AuditLog` from it (the triggers already block them). Use TLS (`sslmode=require`) for the database connection.
 - Generate fresh keys and keep them in a secrets manager. Plan for key rotation (the ciphertext carries a `v1` version prefix).
 - Serve only over HTTPS behind a proxy that sets `X-Forwarded-For` correctly.
