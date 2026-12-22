@@ -1,13 +1,54 @@
+# Dependencies and build output
 node_modules/
 .next/
 out/
 next-env.d.ts
 *.tsbuildinfo
-.env
-.env.local
-prisma/*.db
-prisma/*.db-journal
-storage/uploads/
 
-# local dev backups (npm run db:backup)
+# Secrets: every .env file except the example (which has no real values)
+.env
+.env.*
+!.env.example
+prod.env
+
+# Keys and certificates
+*.key
+*.pem
+*.crt
+*.cer
+*.pfx
+*.p12
+*.srl
+
+# Customer files (encrypted uploads)
+/storage/
+/uploads/
+
+# Backups and database files (npm run db:backup, npm run prod:backup)
 /backups/
+/LoanManager/
+*.dump
+*.bak
+*.backup
+*.sql.gz
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Logs and test output
+*.log
+/logs/
+/test-results/
+
+# Archives and exported data (may hold customer details)
+*.zip
+*.7z
+*.rar
+*.csv
+*.xlsx
+
+# Personal editor / assistant settings
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
